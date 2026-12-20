@@ -128,7 +128,9 @@ export async function refreshChatGPTModels(supported: Model<"openai-responses">[
     const known = supported.find((m) => m.id === entry.id && m.api === "openai-responses");
     return known ? [{ ...known, provider: "chatgpt", name: entry.name, headers: undefined, samplingParams: undefined, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] : [];
    });
-  } catch { /* A failed read is not authority evidence: keep the last-known
+  } catch { /* NOTE(maintainer, #188): keeps the catalog on every failure, incl.
+   401/403; see the open question in electron/chatgpt.cjs models().
+   A failed read is not authority evidence: keep the last-known
    catalog so a transient outage cannot strand the selected model mid-turn.
    Invalidation, a disconnect, or a lost runtime still clears it. */ }
  })();

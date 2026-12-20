@@ -461,6 +461,14 @@ function createChatGPT({ store, openExternal, fetch: request = globalThis.fetch,
 			// A failed discovery is not authority evidence. Keep the last-known
 			// list so a transient outage does not strand the selected model, and
 			// report the failure through catalogError until a read succeeds.
+			// NOTE(maintainer, #188): open question. Kept on EVERY failure today.
+			// json() maps 401/403 to fail("expired") (429 and other 4xx to
+			// "network"; retryable only for >=500/transport errors), but this catch
+			// does not look at that. After a plan downgrade or revoked entitlement
+			// the stale model can still pass the turn gate and only fail later at
+			// the lease/backend. Should a 401/403 discovery failure clear the
+			// catalog and bump authorityRevision (as before this branch), while
+			// network/5xx failures keep it?
 			if (sequence === catalogSequence) {
 				catalogError = publicError(fail("catalog"));
 				notify("none", notifyCatalogReaders);

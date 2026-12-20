@@ -391,6 +391,11 @@ export async function handleChatInput(
 	// One retry when that read just failed: a transient model-list outage must
 	// not cost the turn. A catalogError with the model still missing is exactly
 	// that case; a model the account genuinely does not offer pays nothing.
+	// NOTE(maintainer, #188): this retry also re-requests after 401/403/429
+	// (catalogError is set on any failure), unlike the desktop's own retry in
+	// models(), which only retries transient (>=500/transport) failures. Cost:
+	// one extra read, only when the catalog is cold. Restrict it to transient
+	// failures? Currently: any failure.
 	if (conversation.provider === "chatgpt" && !chatGPTModel(conversation.id) && chatGPTStatus().catalogError)
 		await refreshConnectionCatalog("chatgpt");
 	const refreshed = stores.chatStore.getChat(chatId);
