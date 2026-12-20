@@ -128,7 +128,9 @@ export async function refreshChatGPTModels(supported: Model<"openai-responses">[
     const known = supported.find((m) => m.id === entry.id && m.api === "openai-responses");
     return known ? [{ ...known, provider: "chatgpt", name: entry.name, headers: undefined, samplingParams: undefined, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] : [];
    });
-  } catch { if (sequence === state.catalogRequest) clearCatalog(state); }
+  } catch { /* A failed read is not authority evidence: keep the last-known
+   catalog so a transient outage cannot strand the selected model mid-turn.
+   Invalidation, a disconnect, or a lost runtime still clears it. */ }
  })();
  state.catalogRefresh = { sequence, completion };
  await completion;

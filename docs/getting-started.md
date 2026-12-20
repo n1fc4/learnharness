@@ -15,7 +15,7 @@ Choose **Strong**, **Cheap**, and **Vision** models in Settings. There are no fa
 
 If a model search has no matches, use **Refresh** under the no-match message to explicitly check Pi for new models from supported, configured API-key providers. The same refresh is available under **Settings → Agent → Model catalog**. It does not run automatically.
 
-In the desktop setup dialog, a connected ChatGPT account can still have an unavailable model catalog. If setup reports that error, use **Retry** to reload the catalog once the connection recovers.
+In the desktop setup dialog, a connected ChatGPT account can still have an unavailable model catalog. The app keeps using the last model list it loaded and reports the failure in Providers and in setup; use **Retry** there to reload the catalog once the connection recovers.
 
 For optional web search, add a key in **Settings → Providers → Search**. Under **Settings → Agent → Search engine**, Automatic uses the first configured service in this order: Tavily → Brave → Exa → Firecrawl → hosted Ollama → DeepSeek Search. Select a specific engine to use only that service. Research can still fetch known URLs without a search key.
 

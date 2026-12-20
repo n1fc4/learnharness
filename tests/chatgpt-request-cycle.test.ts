@@ -26,6 +26,7 @@ const model = piModels().getModel("openai", "gpt-5") as Model<"openai-responses"
 let epoch = 1, revision = 1, background = true;
 let cut: "lease" | "payload" | "full" | "afterFetch" | "none" = "none";
 let leases: boolean[] = [], fetches = 0, toolFirst = false;
+let catalogReadsFail = 0, catalogEmpty = false;
 const status = () => ({ available: true, pending: false, allowBackgroundUse: background, activeId: "scratch", accounts: [{ id: "scratch", registration: "oaiapp_scratch", email: "dummy@example.invalid", connected: true, planEnabled: true, background: !background }], error: null });
 const ipc = (m: unknown) => (process.emit as (name: string, m: unknown) => boolean)("message", m);
 function revoke(full = false) {
@@ -41,7 +42,13 @@ before(() => {
    assert.equal(m.expectedAccountId, "scratch"); assert.equal(m.expectedAuthorityRevision, epoch); assert.equal(m.selectedModelId, model.id);
    if (m.background && (cut === "lease" || cut === "full")) { const full = cut === "full"; cut = "none"; revoke(full); }
   }
-  const value = { epoch, authorityRevision: epoch, revision, ...(m.op === "lease" ? { accountId: "scratch", accessToken: "dummy-oauth-native" } : { status: status(), accountId: "scratch", models: [{ id: model.id, name: "Scratch" }] }) };
+  if (m.op === "models" && catalogReadsFail > 0) {
+   catalogReadsFail--;
+   // The desktop publishes the discovery failure and keeps its last-known list.
+   ipc({ channel: "lh:chatgpt", kind: "state", stamp: { epoch, authorityRevision: epoch, revision: ++revision }, status: { ...status(), catalogError: "The ChatGPT account model catalog is unavailable." }, invalidate: "none" });
+   queueMicrotask(() => ipc({ channel: "lh:chatgpt", id: m.id, op: m.op, ok: false, error: "The ChatGPT account model catalog is unavailable." })); callback?.(); return true;
+  }
+  const value = { epoch, authorityRevision: epoch, revision, ...(m.op === "lease" ? { accountId: "scratch", accessToken: "dummy-oauth-native" } : { status: status(), accountId: "scratch", models: catalogEmpty ? [] : [{ id: model.id, name: "Scratch" }] }) };
   queueMicrotask(() => ipc({ channel: "lh:chatgpt", id: m.id, op: m.op, ok: true, value })); callback?.(); return true;
  } });
  globalThis.fetch = async (input, init) => {
@@ -222,6 +229,27 @@ for (const admission of ["accepted", "denied"] as const) test(`handler publishes
  assert.deepEqual(saved.messages.slice(0, original.length), original); assert.deepEqual(saved.sideChats, threads);
  assert.equal(saved.messages.filter((m) => m.role === "custom" && m.customType === "side-question").length, admission === "denied" ? 0 : 2);
  assert.equal(sideConversationEntries(saved).length, admission === "denied" ? 2 : 0, "unadmitted references must stay deliverable");
+});
+
+for (const outcome of ["recovered", "outage"] as const) test(`a failed model read does not refuse the turn once retried: ${outcome}`, async () => {
+ epoch++; revision++; background = true; cut = "none"; leases = []; fetches = 0; toolFirst = false;
+ // A cold account whose first discovery returned nothing: the selected model is
+ // absent until a read succeeds, which is the state the reports describe.
+ catalogReadsFail = 0; catalogEmpty = true; await refreshChatGPTModels([model]);
+ catalogReadsFail = outcome === "recovered" ? 1 : 2;
+ const { chatStore } = await import("../src/store/chats.ts");
+ const { handleChatInput } = await import("../src/server/chat-handler.ts");
+ const { runningTurn } = await import("../src/server/turn-runs.ts");
+ const chat = chatStore.createChat(`Native catalog retry ${outcome}`);
+ chatStore.saveSettings(chat.id, { model: { provider: "chatgpt", id: model.id } });
+ chatStore.saveMessages(chat.id, [newUserMessage("Initial learner")]);
+ const response = await handleChatInput(chat.id, { type: "text", text: "Continue the lesson" } as Parameters<typeof handleChatInput>[1], (opts) =>
+  createTeacherAgent(undefined, { ...opts, tools: {} }), { snapshot: () => [] });
+ const turn = runningTurn(chat.id); if (turn) await new Response(turn.subscribe()).text();
+ assert.equal(response.status, outcome === "recovered" ? 200 : 503);
+ assert.equal(fetches, outcome === "recovered" ? 1 : 0);
+ if (outcome === "outage") assert.match((await response.json() as { error: string }).error, /model list could not be loaded just now/);
+ catalogReadsFail = 0; catalogEmpty = false; await refreshChatGPTModels([model]);
 });
 
 test("full native record reconstruction preserves original causes and reports genuine ambiguity", () => {

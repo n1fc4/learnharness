@@ -458,8 +458,10 @@ function createChatGPT({ store, openExternal, fetch: request = globalThis.fetch,
 			if (changed || hadError) notify("none", notifyCatalogReaders);
 			return modelValue();
 		} catch {
+			// A failed discovery is not authority evidence. Keep the last-known
+			// list so a transient outage does not strand the selected model, and
+			// report the failure through catalogError until a read succeeds.
 			if (sequence === catalogSequence) {
-				if (catalog.length) { catalog = []; authorityRevision++; }
 				catalogError = publicError(fail("catalog"));
 				notify("none", notifyCatalogReaders);
 			}

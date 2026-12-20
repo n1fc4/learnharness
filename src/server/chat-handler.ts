@@ -66,6 +66,7 @@ import { composeInstructions } from "../agent/teacher-agent.ts";
 import { ensureCompacted, kickCompaction, effectiveThresholdTokens, projectedContextTokens, compactionInFlight } from "./compaction.ts";
 import { COMPACTION_RESERVE_TOKENS } from "../core/compaction.ts";
 import { catalogContextLimits, refreshConnectionCatalog } from "./model-catalog.ts";
+import { chatGPTModel, chatGPTStatus } from "../agent/chatgpt-bridge.ts";
 import { emit } from "../core/events.ts";
 import { asAgentMessages, type LhMessage } from "../core/native-messages.ts";
 import { QUERY_SESSIONS_TOOL, QUESTION_TOOLS } from "../core/pending.ts";
@@ -387,6 +388,11 @@ export async function handleChatInput(
 	// path. The affected tier is strong — the conversation chain's own tier
 	// (a chat.model override still resolves through it).
 	if (isSubscriptionProvider(conversation.provider) || conversation.provider === ANTIGRAVITY_PROVIDER) await refreshConnectionCatalog(conversation.provider);
+	// One retry when that read just failed: a transient model-list outage must
+	// not cost the turn. A catalogError with the model still missing is exactly
+	// that case; a model the account genuinely does not offer pays nothing.
+	if (conversation.provider === "chatgpt" && !chatGPTModel(conversation.id) && chatGPTStatus().catalogError)
+		await refreshConnectionCatalog("chatgpt");
 	const refreshed = stores.chatStore.getChat(chatId);
 	if (!refreshed) return Response.json({ error: "Unknown chat" }, { status: 404 });
 	const poseError = nativePoseAdmission(refreshed);
@@ -428,7 +434,14 @@ export async function handleChatInput(
 		conversationEngine = piEngineForSpec(conversation, () => callPurpose.background, lifecycle, retentionForSlot("strong"));
 		compactionEngine = conversation.provider === ANTIGRAVITY_PROVIDER ? conversationEngine : piEngineForSpec(conversation, true, undefined, retentionForSlot("strong"));
 	}
-	catch { return Response.json({ error: conversation.provider === "chatgpt" ? chatGPTStreamError("model catalog") : isSubscriptionProvider(conversation.provider) ? nativeSubscriptionError(conversation.provider, "model catalog") : "The selected model is unavailable." }, { status: 503 }); }
+	catch {
+		// A failed catalog read names the outage; a missing offer means the
+		// selected model itself is unavailable.
+		const catalogOutage = conversation.provider === "chatgpt" && !chatGPTModel(conversation.id) && chatGPTStatus().catalogError;
+		return Response.json({ error: catalogOutage
+			? "ChatGPT's model list could not be loaded just now, so the turn did not start. Retry it; no API-key fallback was used."
+			: conversation.provider === "chatgpt" ? chatGPTStreamError("model catalog") : isSubscriptionProvider(conversation.provider) ? nativeSubscriptionError(conversation.provider, "model catalog") : "The selected model is unavailable." }, { status: 503 });
+	}
 	const capturedPolicy = submissionImagePolicyKey(conversationEngine);
 	const capturedConversation = JSON.stringify(conversation);
 	try {

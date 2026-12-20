@@ -281,7 +281,7 @@ test("transient coded transport failure retries discovery without retrying auth 
 	}
 });
 
-test("catalog discovery does not retry auth or rate limits or keep stale models after persistent failure", async () => {
+test("catalog discovery does not retry auth or rate limits", async () => {
 	for (const responseStatus of [401, 403, 429, 503]) {
 		let attempts = 0;
 		const f = await loggedIn({ provider: async (target) => {
@@ -333,10 +333,10 @@ test("catalog reads publish status without requesting another catalog read", asy
 		const before = catalogPushes.length;
 		discoveryStatus = 503;
 		const first = await f.service.models(false);
-		assert.deepEqual(first.models, []);
+		assert.deepEqual(first.models, healthy.models, "a failed read keeps the last-known list");
 		assert.equal(first.status.accounts[0].connected, true);
 		assert.match(first.status.catalogError, /model catalog is unavailable/);
-		assert.ok(first.authorityRevision > healthy.authorityRevision);
+		assert.equal(first.authorityRevision, healthy.authorityRevision, "a failed read changes no authority");
 		assert.deepEqual(catalogPushes.slice(before), [false]);
 
 		assert.equal((await f.service.models(false)).status.catalogError, first.status.catalogError);

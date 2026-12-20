@@ -12,6 +12,7 @@ const ipc = (m: unknown) => (process.emit as (name: string, value: unknown) => b
 const status = (account: string, background = true) => ({ available: true, pending: false, allowBackgroundUse: background, activeId: account, accounts: [{ id: account, connected: true, background: !background, planEnabled: true }], error: null });
 const value = (name: string, revision: number, account = "A", authorityRevision = 1) => ({ epoch: account === "A" ? 1 : 2, authorityRevision, revision, status: status(account), accountId: account, models: [{ id: model.id, name }] });
 function reply(request: any, v: unknown) { ipc({ channel: "lh:chatgpt", id: request.id, op: request.op, ok: true, value: v }); }
+function fail(request: any, error = "The ChatGPT account model catalog is unavailable.") { ipc({ channel: "lh:chatgpt", id: request.id, op: request.op, ok: false, error }); }
 before(() => {
  process.env.LH_DESKTOP_SERVER = "1"; process.env.LH_DESKTOP_API_SECRET = "d".repeat(64);
  Object.defineProperty(process, "connected", { configurable: true, value: true });
@@ -116,4 +117,15 @@ test("bundled GPT-6.2 Sol/Astra and GPT-6.3 Astra are selectable only when the C
  await withoutOffers;
  assert.deepEqual(inPicker().map(({ id }) => id), ["gpt-6.1-terra"]);
  for (const { id } of offers) assert.throws(() => piEngineForSpec({ provider: "chatgpt", id }), /catalog has no model/);
+});
+
+test("a failed catalog read keeps the installed catalog and its admission authority", async () => {
+ const installed = refreshChatGPTModels([model as never]); reply(pending.at(-1), value("kept", 20, "B", 3)); await installed;
+ const scope = chatGPTScope(model.id); assert(chatGPTScopeCurrent(scope));
+ const failed = refreshChatGPTModels([model as never]); fail(pending.at(-1)); await failed;
+ assert.equal(chatGPTModels()[0]?.name, "kept", "a transient read failure must not empty the catalog");
+ assert(chatGPTScopeCurrent(scope), "a transient read failure must not invalidate admission");
+ const recovered = refreshChatGPTModels([model as never]); reply(pending.at(-1), value("recovered", 21, "B", 3)); await recovered;
+ assert.equal(chatGPTModels()[0]?.name, "recovered");
+ assert(chatGPTScopeCurrent(chatGPTScope(model.id)));
 });
