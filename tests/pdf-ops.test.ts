@@ -8,8 +8,18 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, it } from "node:test";
-import { parsePageSpec, pdfExtract, pdfInfo, pdfProbe, pdfSearch } from "../src/agent/subagents/pdf-ops.ts";
+import { after, describe, it } from "node:test";
+import {
+	notablePages,
+	parsePageSpec,
+	pdfBands,
+	pdfBandSize,
+	pdfExtract,
+	pdfInfo,
+	pdfProbe,
+	pdfSearch,
+	type PdfInfo,
+} from "../src/agent/subagents/pdf-ops.ts";
 import { tinyPdf } from "./helpers/tiny-pdf.ts";
 
 const FIXTURE = path.join(import.meta.dirname, "fixtures", "sample-3page.pdf");
@@ -131,5 +141,85 @@ describe("pdf-ops — the pdfjs text layer", () => {
 		assert.deepEqual(parsePageSpec("1,3,7", 3), [1, 3]);
 		assert.deepEqual(parsePageSpec("3", 3), [3]);
 		assert.deepEqual(parsePageSpec(" 2 , 1 ", 3), [1, 2]);
+	});
+});
+
+
+describe("pdf-ops — bounded search and cancellation (issue #144)", () => {
+	const scratch: string[] = [];
+	function fixturePages(name: string, pages: Parameters<typeof tinyPdf>[0]): string {
+		const file = path.join(os.tmpdir(), `pdf-ops-${name}-${process.pid}.pdf`);
+		fs.writeFileSync(file, tinyPdf(pages));
+		scratch.push(file);
+		return file;
+	}
+	after(() => {
+		for (const file of scratch) fs.rmSync(file, { force: true });
+	});
+
+	it("pdfSearch honors a pages spec and keeps only the scanned pages' text", async () => {
+		assert.equal((await pdfSearch(FIXTURE, "force", { literal: true, pages: "1" })).hits.length, 0);
+		const narrowed = await pdfSearch(FIXTURE, "force", { literal: true, pages: "2" });
+		assert.deepEqual(narrowed.hits.map((hit) => hit.page), [2]);
+		assert.deepEqual([...narrowed.pageTexts.keys()], [2], "a page spec scans only its pages");
+		assert.equal(narrowed.truncated, false);
+		assert.equal((await pdfSearch(FIXTURE, "force", { literal: true })).truncated, false);
+	});
+
+	it("pdfSearch stops at the hit cap instead of reading out a whole book", async () => {
+		const file = fixturePages("hit-cap", Array.from({ length: 60 }, () => ({
+			runs: Array.from({ length: 4 }, (_, i) => ({ text: `target line ${i}`, x: 72, y: 700 - i * 12 })),
+		})));
+		const result = await pdfSearch(file, "target", { literal: true, contextLines: 0 });
+		assert.equal(result.hits.length, 200, "the hit cap bounds the result");
+		assert.equal(result.truncated, true, "and the caller is told more hits may exist");
+		assert.ok(result.pageTexts.size < 60, "the scan stopped before the last page");
+	});
+
+	it("pdfSearch stops at the byte cap when hit contexts are long", async () => {
+		const long = "x".repeat(4000);
+		const file = fixturePages("byte-cap", Array.from({ length: 12 }, () => ({
+			runs: [{ text: long, x: 72, y: 700 }],
+		})));
+		const result = await pdfSearch(file, "xxxx", { literal: true, contextLines: 0 });
+		assert.ok(result.hits.length < 12, `expected an early stop, got ${result.hits.length} hits`);
+		assert.equal(result.truncated, true);
+	});
+
+	it("info, extract and search stop on an aborted signal", async () => {
+		const aborted = AbortSignal.abort();
+		await assert.rejects(() => pdfInfo(FIXTURE, { signal: aborted }), { name: "AbortError" });
+		await assert.rejects(() => pdfExtract(FIXTURE, "1", { signal: aborted }), { name: "AbortError" });
+		await assert.rejects(() => pdfSearch(FIXTURE, "force", { literal: true, signal: aborted }), { name: "AbortError" });
+	});
+
+	it("the long-document readout stays bounded: bands and capped notable pages", () => {
+		assert.equal(pdfBandSize(41), 10);
+		assert.equal(pdfBandSize(120), 10);
+		assert.equal(pdfBandSize(1000), 20, "a 1000-page book maps to 50 bands of 20");
+		const pages = Array.from({ length: 1000 }, (_, i) => ({
+			page: i + 1,
+			text_length: 1800,
+			image_count: i % 100 === 4 ? 2 : 0,
+			math_density: i % 100 === 9 ? 0.05 : 0,
+		}));
+		const info: PdfInfo = { path: "book.pdf", page_count: 1000, mean_text_length: 1800, pages };
+		const bands = pdfBands(info);
+		assert.equal(bands.length, 50);
+		assert.deepEqual(bands[0], { from: 1, to: 20, mean_text_length: 1800, image_pages: 1 });
+		assert.deepEqual(bands.at(-1), { from: 981, to: 1000, mean_text_length: 1800, image_pages: 1 });
+		const notable = notablePages(info);
+		assert.equal(notable.pages.length, 20, "picture and math pages only");
+		assert.equal(notable.more, 0);
+		// Thin text everywhere (a scan): the list is capped and the remainder counted.
+		const scanned: PdfInfo = {
+			path: "scan.pdf",
+			page_count: 120,
+			mean_text_length: 5,
+			pages: pages.slice(0, 120).map((p) => ({ ...p, text_length: 5, math_density: 0, image_count: 0 })),
+		};
+		const thin = notablePages(scanned);
+		assert.equal(thin.pages.length, 40);
+		assert.equal(thin.more, 80);
 	});
 });

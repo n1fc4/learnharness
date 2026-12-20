@@ -14,6 +14,7 @@ import type { PiEngine } from "../src/agent/models.ts";
 import { runPdfReaderAgent } from "../src/agent/subagents/pdf-reader.ts";
 import type { HeadlessApi, RenderPdfOptions } from "../src/agent/subagents/headless.ts";
 import type { ModelImageResizeOptions } from "../src/agent/image-processing/index.ts";
+import { tinyPdf } from "./helpers/tiny-pdf.ts";
 
 const FIXTURE = path.join(import.meta.dirname, "fixtures", "sample-3page.pdf");
 
@@ -277,5 +278,98 @@ describe("pdf-reader loop (faux engine)", () => {
 		assert.ok(!result.brief.includes("never reached"));
 		assert.deepEqual(result.pagesRead, []);
 		assert.deepEqual(result.pagesConsulted, []);
+	});
+});
+
+describe("pdf-reader triage of a long document (issue #144)", () => {
+	/** A generated book: every page carries a short line, so every page is
+	 *  flagged as thin text and the notable list has to cap itself. */
+	const PAGES = 200;
+	let book: string;
+
+	before(() => {
+		book = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "lh-pdf-book-")), "textbook.pdf");
+		fs.writeFileSync(book, tinyPdf(Array.from({ length: PAGES }, (_, i) => ({
+			runs: [{ text: `p${i + 1} text`, x: 72, y: 700 }],
+		}))));
+	});
+	after(() => {
+		fs.rmSync(path.dirname(book), { recursive: true, force: true });
+	});
+
+	/** Run the reader once and return the context the model was last shown. */
+	async function triage(args: Record<string, unknown>): Promise<string> {
+		const engine = fauxEngine([
+			fauxAssistantMessage([fauxToolCall("pdf_info", args, { id: "i1" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage([fauxText("Read the document (p. 1).")]),
+		]);
+		let lastContext = "";
+		const stream = engine.streamFn;
+		engine.streamFn = (...call) => {
+			lastContext = JSON.stringify(call[1]);
+			return stream(...call);
+		};
+		await runPdfReaderAgent({ path: book, question: "what is on page 1?" }, { engine, headless: fakeHeadless() });
+		return lastContext;
+	}
+
+	it("a long document gets a bounded coverage map, not a line per page", async () => {
+		const context = await triage({});
+		assert.match(context, /Pages: 200/);
+		assert.match(context, /Long document: a per-page listing would not fit/);
+		assert.match(context, /p1-10: 7 chars\/page/, "the coverage map bands the pages");
+		assert.match(context, /Notable pages .*first 40 of 200/);
+		assert.ok(!/p150: len=/.test(context), "no per-page line beyond the overview");
+		assert.ok(context.length < 14_000, `overview stayed small: ${context.length} chars`);
+	});
+
+	it("pages on pdf_info lists just that region", async () => {
+		const context = await triage({ pages: "199-200" });
+		assert.match(context, /p199: len=9 img=0 math=0\.00/);
+		assert.match(context, /p200: len=9 img=0 math=0\.00/);
+		assert.ok(!/p1: len=/.test(context), "the rest of the book is not listed");
+		assert.ok(!context.includes("Long document:"), "an explicit spec bypasses the coverage map");
+	});
+});
+
+describe("pdf-reader cancellation and page-scoped search", () => {
+	it("pdf_search passes its pages spec through to the text layer", async () => {
+		const engine = fauxEngine([
+			fauxAssistantMessage([fauxToolCall("pdf_search", { query: "force", literal: true, pages: "1" }, { id: "s1" })], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage([fauxToolCall("pdf_search", { query: "force", literal: true, pages: "2" }, { id: "s2" })], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage([fauxText("The force statement is on page 2 (p. 2).")]),
+		]);
+		const contexts: string[] = [];
+		const stream = engine.streamFn;
+		engine.streamFn = (...call) => {
+			contexts.push(JSON.stringify(call[1]));
+			return stream(...call);
+		};
+		await runPdfReaderAgent({ path: FIXTURE, question: "where is the force?" }, { engine });
+		assert.ok(!contexts[1]!.includes("=== Page 2"), "a page-1 search saw no page-2 hit");
+		assert.match(contexts[2]!, /=== Page 2/, "a page-2 search saw it");
+	});
+
+	it("an aborted read ends the run instead of becoming an ERROR tool result", async () => {
+		const controller = new AbortController();
+		const engine = fauxEngine([
+			fauxAssistantMessage([fauxToolCall("pdf_info", {}, { id: "i1" })], { stopReason: "toolUse" }),
+			// the model must not be asked again: an abort is not a tool error to work around
+			fauxAssistantMessage([fauxText("A brief the reader should never deliver.")]),
+		]);
+		const result = await runPdfReaderAgent(
+			{ path: FIXTURE, question: "anything" },
+			{
+				engine,
+				abortSignal: controller.signal,
+				onActivity: (line) => void (line.startsWith("pdf_info") && controller.abort()),
+			},
+		);
+		assert.match(result.brief, /^PDF failed:/);
+		assert.ok(!result.brief.includes("A brief the reader should never deliver"));
 	});
 });

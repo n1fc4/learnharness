@@ -3,7 +3,16 @@ import * as path from "node:path";
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { serverExecute } from "../tool-execute.ts";
-import { pdfExtract, pdfInfo, pdfProbe, pdfSearch } from "../subagents/pdf-ops.ts";
+import {
+	notablePages,
+	pdfBands,
+	pdfExtract,
+	pdfInfo,
+	pdfProbe,
+	pdfSearch,
+	parsePageSpec,
+	PDF_OVERVIEW_MAX_PAGES,
+} from "../subagents/pdf-ops.ts";
 import { safeFetch } from "./safe-fetch.ts";
 
 /**
@@ -80,8 +89,11 @@ export function createPdfReadTools(dir: string): Record<string, AgentTool<any>> 
 	const pdfFetchInput = Type.Object({
 		url: Type.String({ description: "The PDF URL to download" }),
 	});
-	const pdfPathInput = Type.Object({
+	const pdfInfoInput = Type.Object({
 		path: Type.String({ description: "The local PDF path returned by web_fetch_pdf" }),
+		pages: Type.Optional(
+			Type.String({ description: "Optional page spec ('1-5', '1,3,7') for per-page signals of one region" }),
+		),
 	});
 	const pdfExtractInput = Type.Object({
 		path: Type.String({ description: "The local PDF path returned by web_fetch_pdf" }),
@@ -92,6 +104,9 @@ export function createPdfReadTools(dir: string): Record<string, AgentTool<any>> 
 	const pdfSearchInput = Type.Object({
 		path: Type.String({ description: "The local PDF path returned by web_fetch_pdf" }),
 		query: Type.String({ description: "Text to find (case-insensitive substring)" }),
+		pages: Type.Optional(
+			Type.String({ description: "Optional page spec ('1-5', '210-354'); omit to search the whole document" }),
+		),
 	});
 
 	return {
@@ -157,18 +172,32 @@ export function createPdfReadTools(dir: string): Record<string, AgentTool<any>> 
 			name: "pdf_info",
 			label: "pdf_info",
 			description:
-				"Triage a downloaded PDF: page count plus per-page signals (text_length, image_count, math_density).",
-			parameters: pdfPathInput,
-			execute: serverExecute("pdf_info", pdfPathInput, async ({ path: filePath }) => {
+				"Triage a downloaded PDF: page count plus per-page signals (text_length, image_count, math_density). A long document gets a coverage map of page bands and its notable pages; pass pages for one region's per-page signals.",
+			parameters: pdfInfoInput,
+			execute: serverExecute("pdf_info", pdfInfoInput, async ({ path: filePath, pages }) => {
 				const scoped = scopedPath(dir, filePath);
 				if (!scoped) return `pdf_info failed: path must stay inside this job's download dir`;
 				try {
 					const info = await pdfInfo(scoped);
-					return {
+					const meta = {
 						page_count: info.page_count,
 						mean_text_length: info.mean_text_length,
 						size_class: sizeClass(info.page_count),
-						pages: info.pages,
+					};
+					if (pages) {
+						const wanted = parsePageSpec(pages, info.page_count);
+						const byPage = new Map(info.pages.map((p) => [p.page, p]));
+						return { ...meta, pages: wanted.flatMap((n) => (byPage.has(n) ? [byPage.get(n)!] : [])) };
+					}
+					// A long download must not list every page (issue #144): the
+					// overview keeps the triage signals the researcher acts on.
+					if (info.page_count <= PDF_OVERVIEW_MAX_PAGES) return { ...meta, pages: info.pages };
+					const notable = notablePages(info);
+					return {
+						...meta,
+						bands: pdfBands(info),
+						notable_pages: notable.pages.map((p) => p.page),
+						...(notable.more ? { more_notable_pages: notable.more } : {}),
 					};
 				} catch (err) {
 					return `pdf_info failed: ${err instanceof Error ? err.message : String(err)}`;
@@ -197,14 +226,15 @@ export function createPdfReadTools(dir: string): Record<string, AgentTool<any>> 
 		pdf_search: {
 			name: "pdf_search",
 			label: "pdf_search",
-			description: "Find text in a downloaded PDF — returns the pages and contexts that hit.",
+			description:
+				"Find text in a downloaded PDF — returns the pages and contexts that hit. Pass pages to search one region; the scan stops at a hit cap and says so.",
 			parameters: pdfSearchInput,
-			execute: serverExecute("pdf_search", pdfSearchInput, async ({ path: filePath, query }) => {
+			execute: serverExecute("pdf_search", pdfSearchInput, async ({ path: filePath, query, pages }) => {
 				const scoped = scopedPath(dir, filePath);
 				if (!scoped) return `pdf_search failed: path must stay inside this job's download dir`;
 				try {
-					const { hits } = await pdfSearch(scoped, query, { literal: true });
-					return { hits };
+					const { hits, truncated } = await pdfSearch(scoped, query, { literal: true, pages });
+					return { hits, truncated };
 				} catch (err) {
 					return `pdf_search failed: ${err instanceof Error ? err.message : String(err)}`;
 				}

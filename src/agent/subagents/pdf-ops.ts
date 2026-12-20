@@ -64,8 +64,9 @@ export function pdfWasmDir(): string {
 	return path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "node_modules", "pdfjs-dist", "wasm") + "/";
 }
 
-async function openDocument(filePath: string) {
-	return openPdfBytes(new Uint8Array(await fs.readFile(filePath)));
+async function openDocument(filePath: string, signal?: AbortSignal) {
+	signal?.throwIfAborted();
+	return openPdfBytes(new Uint8Array(await fs.readFile(filePath)), signal);
 }
 
 type PdfLoadingTask = Pick<import("pdfjs-dist/legacy/build/pdf.mjs").PDFDocumentLoadingTask, "promise" | "destroy">;
@@ -151,13 +152,17 @@ export async function pdfProbe(filePath: string): Promise<void> {
 	await task.destroy();
 }
 
-/** pdf_info: page count + per-page triage signals. ALWAYS run first. */
-export async function pdfInfo(filePath: string): Promise<PdfInfo> {
+/** pdf_info: page count + per-page triage signals. ALWAYS run first.
+ *  Cancellation is cooperative: pdfjs work per page is synchronous, so the
+ *  signal is observed between pages. */
+export async function pdfInfo(filePath: string, options?: { signal?: AbortSignal }): Promise<PdfInfo> {
+	const signal = options?.signal;
 	const pdfjs = await loadPdfjs(); // OPS constant for the operator-list scan
-	const { doc } = await openDocument(filePath);
+	const { doc } = await openDocument(filePath, signal);
 	const pages: PdfPageInfo[] = [];
 	let totalText = 0;
 	for (let i = 1; i <= doc.numPages; i++) {
+		signal?.throwIfAborted();
 		const page = await doc.getPage(i);
 		const content = await page.getTextContent();
 		const text = itemsToText(content.items as unknown[]);
@@ -181,6 +186,50 @@ export async function pdfInfo(filePath: string): Promise<PdfInfo> {
 		mean_text_length: Math.round(totalText / Math.max(doc.numPages, 1)),
 		pages,
 	};
+}
+
+/** Documents up to this many pages get the per-page listing; longer ones get
+ *  the coverage map instead (the doctrine's own SHORT/MEDIUM ceiling). */
+export const PDF_OVERVIEW_MAX_PAGES = 40;
+
+/** A page band of the long-document coverage map. */
+export interface PdfBand {
+	from: number;
+	to: number;
+	mean_text_length: number;
+	image_pages: number;
+}
+
+/** Band size for the coverage map: at least ten pages and a multiple of ten,
+ *  so any document yields at most 50 bands and the readout stays bounded. */
+export function pdfBandSize(pageCount: number): number {
+	return Math.max(10, Math.ceil(pageCount / 50 / 10) * 10);
+}
+
+/** Mean text length and picture-bearing pages per band — what stands in for
+ *  one line per page once a document is too long to list (issue #144: the
+ *  per-page readout of a 1,000-page book does not fit a model's context). */
+export function pdfBands(info: PdfInfo, size = pdfBandSize(info.page_count)): PdfBand[] {
+	const bands: PdfBand[] = [];
+	for (let from = 1; from <= info.page_count; from += size) {
+		const to = Math.min(info.page_count, from + size - 1);
+		const pages = info.pages.filter((p) => p.page >= from && p.page <= to);
+		bands.push({
+			from,
+			to,
+			mean_text_length: Math.round(pages.reduce((n, p) => n + p.text_length, 0) / Math.max(pages.length, 1)),
+			image_pages: pages.filter((p) => p.image_count > 0).length,
+		});
+	}
+	return bands;
+}
+
+/** Pages worth a look before reading anything at length — math-heavy,
+ *  picture-bearing, or too little text to trust (a scan, a garbled
+ *  extraction, a figure page). Capped; `more` counts what was left out. */
+export function notablePages(info: PdfInfo, cap = 40): { pages: PdfPageInfo[]; more: number } {
+	const flagged = info.pages.filter((p) => p.math_density >= 0.03 || p.image_count > 0 || p.text_length < 100);
+	return { pages: flagged.slice(0, cap), more: Math.max(0, flagged.length - cap) };
 }
 
 /** Parse 'all' | '1-5' | '1,3,7' | '3' into a sorted 1-indexed page list. */
@@ -261,11 +310,16 @@ function pageMarkdown(page: PdfPage): string {
 }
 
 /** pdf_extract: Markdown of the requested pages, `--- Page N ---` headed. */
-export async function pdfExtract(filePath: string, pageSpec: string): Promise<string> {
-	const { doc } = await openDocument(filePath);
+export async function pdfExtract(
+	filePath: string,
+	pageSpec: string,
+	options?: { signal?: AbortSignal },
+): Promise<string> {
+	const signal = options?.signal;
+	const { doc } = await openDocument(filePath, signal);
 	const pages = parsePageSpec(pageSpec, doc.numPages);
 	if (pages.length === 0) return "No pages selected — page spec matched nothing.";
-	const converted = await documentToMarkdown(doc, pages);
+	const converted = await documentToMarkdown(doc, pages, signal);
 	return converted.map((page) => `--- Page ${page.number} ---\n${pageMarkdown(page)}`).join("\n");
 }
 
@@ -276,16 +330,34 @@ export interface PdfSearchHit {
 	context: string;
 }
 
-/** pdf_search: keyword/regex across all pages with context lines.
- *  pageTexts rides along so the agent can extract a hit's full page without
- *  a second pass (the skill pipelines `search → extract` the same way). */
+export interface PdfSearchResult {
+	hits: PdfSearchHit[];
+	/** Markdown of the pages the scan reached (a hit's full page without a
+	 *  second pass). A capped search holds only the pages it scanned. */
+	pageTexts: Map<number, string>;
+	/** The hit or byte cap stopped the scan before the last page, so more
+	 *  hits may exist. */
+	truncated: boolean;
+}
+
+/** Search result ceilings: a scan stops at whichever it reaches first, so a
+ *  hit-heavy query against a whole book cannot fill the model's context (or
+ *  run the whole document's conversion) before returning. */
+const SEARCH_MAX_HITS = 200;
+const SEARCH_MAX_BYTES = 32 * 1024;
+
+/** pdf_search: keyword/regex with context lines, over the whole document or a
+ *  page spec. Pages convert one at a time — a long document is never held in
+ *  memory whole — and the scan stops at the hit/byte cap. Cancellation is
+ *  cooperative between pages. */
 export async function pdfSearch(
 	filePath: string,
 	query: string,
-	opts?: { contextLines?: number; literal?: boolean },
-): Promise<{ hits: PdfSearchHit[]; pageTexts: Map<number, string> }> {
+	opts?: { contextLines?: number; literal?: boolean; pages?: string; signal?: AbortSignal },
+): Promise<PdfSearchResult> {
 	const contextLines = opts?.contextLines ?? 3;
-	const { doc } = await openDocument(filePath);
+	const signal = opts?.signal;
+	const { doc } = await openDocument(filePath, signal);
 	let pattern: RegExp;
 	if (opts?.literal) {
 		pattern = new RegExp(escapeRegex(query), "i");
@@ -296,11 +368,16 @@ export async function pdfSearch(
 			throw new Error(`Invalid regex: ${(err as Error).message}`);
 		}
 	}
+	const numbers = opts?.pages
+		? parsePageSpec(opts.pages, doc.numPages)
+		: Array.from({ length: doc.numPages }, (_, i) => i + 1);
 	const hits: PdfSearchHit[] = [];
 	const pageTexts = new Map<number, string>();
-	for (const page of await documentToMarkdown(doc)) {
-		const i = page.number;
-		const text = pageMarkdown(page);
+	let bytes = 0;
+	for (const i of numbers) {
+		signal?.throwIfAborted();
+		const [page] = await documentToMarkdown(doc, [i], signal);
+		const text = pageMarkdown(page!);
 		pageTexts.set(i, text);
 		const lines = text.split("\n");
 		for (let ln = 0; ln < lines.length; ln++) {
@@ -311,10 +388,16 @@ export async function pdfSearch(
 				.slice(start, end)
 				.map((l, j) => `${start + j === ln ? ">>>" : "   "} ${l}`)
 				.join("\n");
+			// The `=== Page N, line L ===` header rides each hit into the context.
+			const size = Buffer.byteLength(context, "utf-8") + 32;
+			if (hits.length >= SEARCH_MAX_HITS || bytes + size > SEARCH_MAX_BYTES) {
+				return { hits, pageTexts, truncated: true };
+			}
+			bytes += size;
 			hits.push({ page: i, line: ln + 1, context });
 		}
 	}
-	return { hits, pageTexts };
+	return { hits, pageTexts, truncated: false };
 }
 
 function escapeRegex(s: string): string {

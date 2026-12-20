@@ -14,7 +14,16 @@ import { backgroundCaptureStream, createBackgroundCapture, type BackgroundCaptur
 import { acquireNativeWorkerRequest, createWorkerRequestScope } from "../worker-request-admission.ts";
 import type { PdfResult, PdfToolInput } from "../../core/contracts.ts";
 import { getHeadless, type HeadlessApi } from "./headless.ts";
-import { pdfExtract, pdfInfo, pdfProbe, pdfSearch, type PdfSearchHit } from "./pdf-ops.ts";
+import {
+	notablePages,
+	pdfBands,
+	pdfExtract,
+	pdfInfo,
+	pdfProbe,
+	pdfSearch,
+	PDF_OVERVIEW_MAX_PAGES,
+	type PdfPageInfo,
+} from "./pdf-ops.ts";
 
 /**
  * The pdf-reader sub-agent (sources v0, 2026-09): reads a learner-provided
@@ -39,23 +48,28 @@ You operate in an isolated context. The task gives you the PDF path and the ques
 everything you know.
 
 Reading doctrine — always in this order:
-1. TRIAGE FIRST: call pdf_info. It returns page count plus per-page signals (text_length,
-   image_count, math_density). Never read or render anything before this.
+1. TRIAGE FIRST: call pdf_info. It returns page count and mean text length, and for a long document
+   a coverage map of page bands plus the notable pages (math-heavy, picture-heavy or thin text)
+   instead of a line per page; pass pages to pdf_info when you need the per-page signals of one
+   region. Never read or render anything before this.
 2. Pick a strategy by document size:
    - SHORT (≤ 10 pages): extract the full text; render every page that has meaningful
      math_density or images (you read equations and diagrams visually, not as extracted text).
    - MEDIUM (11-40 pages): extract promising pages; render only flagged pages (math- or
      image-heavy, or where extraction looks thin).
-   - LONG (> 40 pages): pdf_search for the question's key terms first; extract and render only
-     the pages that hit. Never read a long document front-to-back.
+   - LONG (> 40 pages): work from the coverage map and the notable pages. Give pdf_search a pages
+     spec when you know the region (a named chapter, a section the question points at), then
+     extract the pages that hit. A whole-document search is for when you have no region to start
+     from — never read a long document front-to-back.
 3. When the extracted text of a page looks math- or diagram-heavy, or garbled, RENDER that
    page and read it visually before drawing conclusions from it.
 4. Render DPI guidance: 100 for text-dominant pages, 150 the default, 200 for dense small
    print (math details, fine diagrams).
 
 Tool outputs may be error strings (file unreadable, invalid regex, no hits). Adapt: narrow the
-page spec, change the query, lower DPI. If the document genuinely cannot answer the question,
-say so in the brief instead of inventing content.
+page spec, change the query, lower DPI. pdf_search stops at a hit cap and says so — narrow the
+pages spec or the query instead of re-running it whole. If the document genuinely cannot answer
+the question, say so in the brief instead of inventing content.
 
 Your FINAL assistant message is your entire deliverable — it must stand alone, in this format:
 2-6 sentences (or short sections) answering the teacher's question from the document, each
@@ -95,8 +109,13 @@ export function createPdfTools(_pdfPath: string): Record<string, Tool> {
 	return {
 		pdf_info: {
 			name: "pdf_info",
-			description: "Metadata + per-page triage signals for the PDF (page count, text length, image count, math density). ALWAYS call this first.",
-			parameters: Type.Object({}),
+			description:
+				"Metadata + triage signals for the PDF (page count, text length, image count, math density). ALWAYS call this first. A long document gets a coverage map of page bands and its notable pages; pass pages for one region's per-page signals.",
+			parameters: Type.Object({
+				pages: Type.Optional(
+					Type.String({ description: "Optional page spec ('1-5', '1,3,7') for per-page signals of one region" }),
+				),
+			}),
 		},
 		pdf_extract: {
 			name: "pdf_extract",
@@ -118,9 +137,13 @@ export function createPdfTools(_pdfPath: string): Record<string, Tool> {
 		},
 		pdf_search: {
 			name: "pdf_search",
-			description: "Search the PDF's text by keyword or regex (case-insensitive); returns hits with context lines. Use for long documents before reading anything at length.",
+			description:
+				"Search the PDF's text by keyword or regex (case-insensitive); returns hits with context lines. Pass pages to search one region of a long document. Stops at a hit cap and says so.",
 			parameters: Type.Object({
 				query: Type.String({ description: "Keyword or regex" }),
+				pages: Type.Optional(
+					Type.String({ description: "Optional page spec ('1-5', '210-354'); omit to search the whole document" }),
+				),
 				context_lines: Type.Optional(
 					Type.Integer({ minimum: 0, maximum: 8, description: "Context lines around each hit (default 3)" }),
 				),
@@ -130,23 +153,57 @@ export function createPdfTools(_pdfPath: string): Record<string, Tool> {
 	};
 }
 
-/** pdf_info's body (the loop's dispatch target): the triage readout. */
-async function pdfInfoText(pdfPath: string): Promise<string> {
-	const info = await pdfInfo(pdfPath);
+/** pdf_info's body (the loop's dispatch target): the triage readout. A short
+ *  document lists every page; a long one gets a bounded coverage map plus its
+ *  notable pages (issue #144: one line per page of a 1,000-page book overruns
+ *  a model's context before the reader can read anything). */
+const INFO_LISTING_CAP = 100;
+
+function pageLine(p: PdfPageInfo): string {
+	return `p${p.page}: len=${p.text_length} img=${p.image_count} math=${p.math_density.toFixed(2)}`;
+}
+
+async function pdfInfoText(pdfPath: string, pagesSpec: string | undefined, signal?: AbortSignal): Promise<string> {
+	const info = await pdfInfo(pdfPath, { signal });
+	const header = [`File: ${info.path}`, `Pages: ${info.page_count} (mean text length/page: ${info.mean_text_length})`];
+	if (pagesSpec) {
+		const wanted = pagesSpec.trim().toLowerCase() === "all"
+			? info.pages.map((p) => p.page)
+			: specNumbers(pagesSpec, info.page_count);
+		if (wanted.length === 0) return [...header, "No pages selected — page spec matched nothing."].join("\n");
+		const shown = wanted.slice(0, INFO_LISTING_CAP);
+		const byPage = new Map(info.pages.map((p) => [p.page, p]));
+		const lines = shown.flatMap((n) => {
+			const page = byPage.get(n);
+			return page ? [pageLine(page)] : [];
+		});
+		if (wanted.length > shown.length)
+			lines.push(`[showing pages ${shown[0]}-${shown[shown.length - 1]} of ${wanted.length} requested — narrow the spec.]`);
+		return [...header, ...lines].join("\n");
+	}
+	if (info.page_count <= PDF_OVERVIEW_MAX_PAGES) return [...header, ...info.pages.map(pageLine)].join("\n");
+	const bands = pdfBands(info);
+	const notable = notablePages(info);
+	const thin = bands.filter((b) => b.mean_text_length < 100);
 	const lines = [
-		`File: ${info.path}`,
-		`Pages: ${info.page_count} (mean text length/page: ${info.mean_text_length})`,
-		...info.pages.map(
-			(p) =>
-				`p${p.page}: len=${p.text_length} img=${p.image_count} math=${p.math_density.toFixed(2)}`,
-		),
+		...header,
+		`Long document: a per-page listing would not fit, so this is a coverage map of ${bands.length} page bands. Pass pages='210-354' to pdf_info for one region's per-page signals.`,
+		"Coverage (mean chars/page, pages drawing pictures):",
+		...bands.map((b) => `p${b.from}-${b.to}: ${b.mean_text_length} chars/page, ${b.image_pages} with pictures`),
 	];
+	if (thin.length) lines.push(`Thin bands (under 100 chars/page — scans or garbled extraction): ${thin.map((b) => `p${b.from}-${b.to}`).join(", ")}`);
+	lines.push(
+		notable.pages.length
+			? `Notable pages (math- or picture-heavy, or thin text; ${notable.more ? `first ${notable.pages.length} of ${notable.pages.length + notable.more}` : `all ${notable.pages.length}`}): ${notable.pages.map((p) => p.page).join(", ")}`
+			: "Notable pages: none flagged.",
+	);
+	lines.push("Read a region with pdf_extract pages='<spec>', or pdf_search with a pages spec.");
 	return lines.join("\n");
 }
 
 /** pdf_extract's body: capped text extraction with the narrow-the-spec notice. */
-async function pdfExtractText(pdfPath: string, pages: string): Promise<string> {
-	const text = await pdfExtract(pdfPath, pages);
+async function pdfExtractText(pdfPath: string, pages: string, signal?: AbortSignal): Promise<string> {
+	const text = await pdfExtract(pdfPath, pages, { signal });
 	if (text.length > EXTRACT_CAP) {
 		return `${text.slice(0, EXTRACT_CAP)}\n\n[Output truncated at ${EXTRACT_CAP} chars — narrow the page spec and extract in smaller batches.]`;
 	}
@@ -234,13 +291,14 @@ export async function runPdfReaderAgent(
 	const executeTool = async (name: string, args: Record<string, unknown>): Promise<ToolOutcome> => {
 		switch (name) {
 			case "pdf_info": {
-				opts.onActivity?.("pdf_info: triaging");
-				return { kind: "text", text: await pdfInfoText(pdfPath) };
+				const spec = typeof args.pages === "string" && args.pages.trim() ? args.pages.trim() : undefined;
+				opts.onActivity?.(spec ? `pdf_info: ${spec}` : "pdf_info: triaging");
+				return { kind: "text", text: await pdfInfoText(pdfPath, spec, opts.abortSignal) };
 			}
 			case "pdf_extract": {
 				const spec = String(args.pages ?? "all");
 				opts.onActivity?.(`pdf_extract: ${spec}`);
-				const text = await pdfExtractText(pdfPath, spec);
+				const text = await pdfExtractText(pdfPath, spec, opts.abortSignal);
 				for (const page of specNumbers(spec, Infinity)) {
 					consulted.add(page);
 					read.add(page);
@@ -251,16 +309,28 @@ export async function runPdfReaderAgent(
 				const query = String(args.query ?? "");
 				const contextLines = numOr(args.context_lines, 3);
 				const literal = Boolean(args.literal);
+				const spec = typeof args.pages === "string" && args.pages.trim() ? args.pages.trim() : undefined;
 				opts.onActivity?.(`pdf_search: "${query}"`);
 				// Search-hit context lines count as consultation, not reading.
-				const { hits } = await pdfSearch(pdfPath, query, { contextLines, literal });
+				const { hits, truncated } = await pdfSearch(pdfPath, query, {
+					contextLines,
+					literal,
+					pages: spec,
+					signal: opts.abortSignal,
+				});
 				for (const h of hits) consulted.add(h.page);
 				const cap = hits.slice(0, 40);
+				const more = hits.length - cap.length;
 				const text = cap.length === 0
 					? "No hits."
 					: cap.map((h) => `=== Page ${h.page}, line ${h.line} ===\n${h.context}`).join("\n") +
-						(hits.length > cap.length ? `\n\n[${hits.length - cap.length} more hits — narrow the query.]` : "");
-				return { kind: "text", text };
+						(more > 0 ? `\n\n[${more} more hits — narrow the query or the pages spec.]` : "");
+				return {
+					kind: "text",
+					text: truncated
+						? `${text}\n\n[Search stopped at the hit cap — more hits may exist. Narrow the pages spec or the query.]`
+						: text,
+				};
 			}
 			case "pdf_render": {
 				const spec = String(args.pages ?? "1");
@@ -452,6 +522,10 @@ export async function runPdfReaderAgent(
 							`Rendered ${outcome.images.length} page(s) at ${outcome.dpi} DPI — processed images or explicit omission notes follow below. Read the images carefully (equations, diagrams, layout).`));
 					}
 				} catch (err) {
+					// A cancelled read ends the run the way a cancelled model call
+					// does; it must never reach the model as an ERROR tool result
+					// it would try to work around.
+					if (isAbortError(err) || opts.abortSignal?.aborted) throw err;
 					const msg = err instanceof Error ? err.message : String(err);
 					toolResults.push(toolText(call.id, call.name, `ERROR: ${msg}`));
 				}
@@ -521,6 +595,10 @@ function specNumbers(spec: string, cap: number): number[] {
 
 function numOr(v: unknown, dflt: number): number {
 	return typeof v === "number" && Number.isFinite(v) ? v : dflt;
+}
+
+function isAbortError(err: unknown): boolean {
+	return err instanceof Error && err.name === "AbortError";
 }
 
 /** Cheap upfront readability probe — real parsing happens inside the tools. */

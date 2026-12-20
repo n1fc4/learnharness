@@ -197,3 +197,33 @@ describe("web_fetch — PDF pointer + source header", () => {
 		}
 	});
 });
+
+
+describe("researcher pdf tools — a long download (issue #144)", () => {
+	it("pdf_info returns the overview, not one record per page", async () => {
+		const dir = await newDir();
+		const tools = createPdfReadTools(dir);
+		const file = path.join(dir, "long.pdf");
+		await fs.writeFile(file, buildPdf(Array.from({ length: 45 }, (_, i) => `Page ${i + 1} carries its own sentence.`)));
+		const info = asText(await tools.pdf_info!.execute!("l1", { path: file }));
+		assert.match(info, /"page_count":45/);
+		assert.match(info, /"bands":\[/);
+		assert.match(info, /"notable_pages":\[/);
+		assert.ok(!info.includes('"pages":['), "no per-page listing for a long download");
+	});
+
+	it("pdf_info pages and pdf_search pages scope to the requested region", async () => {
+		const dir = await newDir();
+		const tools = createPdfReadTools(dir);
+		const file = path.join(dir, "paper.pdf");
+		await fs.writeFile(file, PDF_BYTES);
+		const scoped = asText(await tools.pdf_info!.execute!("l2", { path: file, pages: "2" }));
+		assert.match(scoped, /"page":2/);
+		assert.ok(!scoped.includes('"page":1'), "only the asked page");
+		const missed = asText(await tools.pdf_search!.execute!("l3", { path: file, query: "theorem", pages: "1" }));
+		assert.match(missed, /"hits":\[\]/);
+		const found = asText(await tools.pdf_search!.execute!("l4", { path: file, query: "theorem", pages: "2" }));
+		assert.match(found, /"page":2/);
+		assert.match(found, /"truncated":false/);
+	});
+});
