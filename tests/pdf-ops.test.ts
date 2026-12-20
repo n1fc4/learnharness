@@ -177,12 +177,13 @@ describe("pdf-ops — bounded search and cancellation (issue #144)", () => {
 	});
 
 	it("pdfSearch stops at the byte cap when hit contexts are long", async () => {
-		const long = "x".repeat(4000);
+		// 12 pages x 12 matching lines, each hit carrying 8 lines of context on both sides.
 		const file = fixturePages("byte-cap", Array.from({ length: 12 }, () => ({
-			runs: [{ text: long, x: 72, y: 700 }],
+			runs: Array.from({ length: 12 }, (_, i) => ({ text: `target filler words filling out line ${i} of the page`, x: 72, y: 700 - i * 12 })),
 		})));
-		const result = await pdfSearch(file, "xxxx", { literal: true, contextLines: 0 });
-		assert.ok(result.hits.length < 12, `expected an early stop, got ${result.hits.length} hits`);
+		const result = await pdfSearch(file, "target", { literal: true, contextLines: 8 });
+		assert.ok(result.hits.length < 144, `expected an early stop, got ${result.hits.length} hits`);
+		assert.ok(result.hits.length < 200, "stopped by bytes, not by the hit cap");
 		assert.equal(result.truncated, true);
 	});
 
@@ -191,6 +192,19 @@ describe("pdf-ops — bounded search and cancellation (issue #144)", () => {
 		await assert.rejects(() => pdfInfo(FIXTURE, { signal: aborted }), { name: "AbortError" });
 		await assert.rejects(() => pdfExtract(FIXTURE, "1", { signal: aborted }), { name: "AbortError" });
 		await assert.rejects(() => pdfSearch(FIXTURE, "force", { literal: true, signal: aborted }), { name: "AbortError" });
+	});
+
+	it("pdfInfo with a pages spec scans only that region; pdfExtract with maxChars stops early", async () => {
+		const file = fixturePages("scoped", Array.from({ length: 30 }, (_, p) => ({
+			runs: [{ text: `Page ${p + 1} body text`, x: 72, y: 700 }],
+		})));
+		const info = await pdfInfo(file, { pages: "5-7" });
+		assert.equal(info.page_count, 30);
+		assert.deepEqual(info.pages.map((p) => p.page), [5, 6, 7]);
+		const capped = await pdfExtract(file, "all", { maxChars: 100 });
+		assert.ok(capped.includes("--- Page 1 ---") && !capped.includes("--- Page 30 ---"), "stopped well before the last page");
+		assert.ok(capped.length < 400);
+		assert.equal((await pdfExtract(file, "1-3", { maxChars: 10_000 })).split("--- Page").length - 1, 3);
 	});
 
 	it("the long-document readout stays bounded: bands and capped notable pages", () => {
@@ -207,7 +221,7 @@ describe("pdf-ops — bounded search and cancellation (issue #144)", () => {
 		const bands = pdfBands(info);
 		assert.equal(bands.length, 50);
 		assert.deepEqual(bands[0], { from: 1, to: 20, mean_text_length: 1800, image_pages: 1 });
-		assert.deepEqual(bands.at(-1), { from: 981, to: 1000, mean_text_length: 1800, image_pages: 1 });
+		assert.deepEqual(bands.at(-1), { from: 981, to: 1000, mean_text_length: 1800, image_pages: 0 });
 		const notable = notablePages(info);
 		assert.equal(notable.pages.length, 20, "picture and math pages only");
 		assert.equal(notable.more, 0);

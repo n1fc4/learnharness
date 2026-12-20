@@ -164,21 +164,16 @@ function pageLine(p: PdfPageInfo): string {
 }
 
 async function pdfInfoText(pdfPath: string, pagesSpec: string | undefined, signal?: AbortSignal): Promise<string> {
-	const info = await pdfInfo(pdfPath, { signal });
+	// A spec scans only its own pages — pdf_info on one region of a long book
+	// never walks the rest of it.
+	const info = await pdfInfo(pdfPath, { signal, pages: pagesSpec });
 	const header = [`File: ${info.path}`, `Pages: ${info.page_count} (mean text length/page: ${info.mean_text_length})`];
 	if (pagesSpec) {
-		const wanted = pagesSpec.trim().toLowerCase() === "all"
-			? info.pages.map((p) => p.page)
-			: specNumbers(pagesSpec, info.page_count);
-		if (wanted.length === 0) return [...header, "No pages selected — page spec matched nothing."].join("\n");
-		const shown = wanted.slice(0, INFO_LISTING_CAP);
-		const byPage = new Map(info.pages.map((p) => [p.page, p]));
-		const lines = shown.flatMap((n) => {
-			const page = byPage.get(n);
-			return page ? [pageLine(page)] : [];
-		});
-		if (wanted.length > shown.length)
-			lines.push(`[showing pages ${shown[0]}-${shown[shown.length - 1]} of ${wanted.length} requested — narrow the spec.]`);
+		if (info.pages.length === 0) return [...header, "No pages selected — page spec matched nothing."].join("\n");
+		const shown = info.pages.slice(0, INFO_LISTING_CAP);
+		const lines = shown.map(pageLine);
+		if (info.pages.length > shown.length)
+			lines.push(`[showing pages ${shown[0]!.page}-${shown[shown.length - 1]!.page} of ${info.pages.length} requested — narrow the spec.]`);
 		return [...header, ...lines].join("\n");
 	}
 	if (info.page_count <= PDF_OVERVIEW_MAX_PAGES) return [...header, ...info.pages.map(pageLine)].join("\n");
@@ -203,7 +198,7 @@ async function pdfInfoText(pdfPath: string, pagesSpec: string | undefined, signa
 
 /** pdf_extract's body: capped text extraction with the narrow-the-spec notice. */
 async function pdfExtractText(pdfPath: string, pages: string, signal?: AbortSignal): Promise<string> {
-	const text = await pdfExtract(pdfPath, pages, { signal });
+	const text = await pdfExtract(pdfPath, pages, { signal, maxChars: EXTRACT_CAP });
 	if (text.length > EXTRACT_CAP) {
 		return `${text.slice(0, EXTRACT_CAP)}\n\n[Output truncated at ${EXTRACT_CAP} chars — narrow the page spec and extract in smaller batches.]`;
 	}

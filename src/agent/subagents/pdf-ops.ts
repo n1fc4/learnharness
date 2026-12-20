@@ -155,13 +155,30 @@ export async function pdfProbe(filePath: string): Promise<void> {
 /** pdf_info: page count + per-page triage signals. ALWAYS run first.
  *  Cancellation is cooperative: pdfjs work per page is synchronous, so the
  *  signal is observed between pages. */
-export async function pdfInfo(filePath: string, options?: { signal?: AbortSignal }): Promise<PdfInfo> {
+export async function pdfInfo(filePath: string, options?: { signal?: AbortSignal; pages?: string }): Promise<PdfInfo> {
 	const signal = options?.signal;
 	const pdfjs = await loadPdfjs(); // OPS constant for the operator-list scan
-	const { doc } = await openDocument(filePath, signal);
+	const { doc, task } = await openDocument(filePath, signal);
+	try {
+		return await scanInfo(pdfjs, doc, filePath, options?.pages, signal);
+	} finally {
+		await task.destroy().catch(() => {});
+	}
+}
+
+/** The triage scan: only the requested pages (a spec) or every page. page_count
+ *  is always the document's; mean_text_length is over the pages scanned. */
+async function scanInfo(
+	pdfjs: Awaited<ReturnType<typeof loadPdfjs>>,
+	doc: Awaited<ReturnType<typeof openDocument>>["doc"],
+	filePath: string,
+	spec: string | undefined,
+	signal: AbortSignal | undefined,
+): Promise<PdfInfo> {
 	const pages: PdfPageInfo[] = [];
 	let totalText = 0;
-	for (let i = 1; i <= doc.numPages; i++) {
+	const numbers = spec ? parsePageSpec(spec, doc.numPages) : Array.from({ length: doc.numPages }, (_, k) => k + 1);
+	for (const i of numbers) {
 		signal?.throwIfAborted();
 		const page = await doc.getPage(i);
 		const content = await page.getTextContent();
@@ -183,7 +200,7 @@ export async function pdfInfo(filePath: string, options?: { signal?: AbortSignal
 	return {
 		path: filePath,
 		page_count: doc.numPages,
-		mean_text_length: Math.round(totalText / Math.max(doc.numPages, 1)),
+		mean_text_length: Math.round(totalText / Math.max(numbers.length, 1)),
 		pages,
 	};
 }
@@ -313,14 +330,34 @@ function pageMarkdown(page: PdfPage): string {
 export async function pdfExtract(
 	filePath: string,
 	pageSpec: string,
-	options?: { signal?: AbortSignal },
+	options?: { signal?: AbortSignal; maxChars?: number },
 ): Promise<string> {
 	const signal = options?.signal;
-	const { doc } = await openDocument(filePath, signal);
-	const pages = parsePageSpec(pageSpec, doc.numPages);
-	if (pages.length === 0) return "No pages selected — page spec matched nothing.";
-	const converted = await documentToMarkdown(doc, pages, signal);
-	return converted.map((page) => `--- Page ${page.number} ---\n${pageMarkdown(page)}`).join("\n");
+	const { doc, task } = await openDocument(filePath, signal);
+	try {
+		const pages = parsePageSpec(pageSpec, doc.numPages);
+		if (pages.length === 0) return "No pages selected — page spec matched nothing.";
+		if (options?.maxChars === undefined) {
+			const converted = await documentToMarkdown(doc, pages, signal);
+			return converted.map((page) => `--- Page ${page.number} ---\n${pageMarkdown(page)}`).join("\n");
+		}
+		// Capped: convert page by page and stop once the cap is passed, so a
+		// 1,000-page spec never converts the book to fill a few thousand chars.
+		// The caller truncates the (slightly over) result at the cap.
+		const parts: string[] = [];
+		let size = 0;
+		for (const n of pages) {
+			signal?.throwIfAborted();
+			const [page] = await documentToMarkdown(doc, [n], signal);
+			const part = `--- Page ${page!.number} ---\n${pageMarkdown(page!)}`;
+			parts.push(part);
+			size += part.length + 1;
+			if (size > options.maxChars) break;
+		}
+		return parts.join("\n");
+	} finally {
+		await task.destroy().catch(() => {});
+	}
 }
 
 export interface PdfSearchHit {
@@ -355,9 +392,22 @@ export async function pdfSearch(
 	query: string,
 	opts?: { contextLines?: number; literal?: boolean; pages?: string; signal?: AbortSignal },
 ): Promise<PdfSearchResult> {
-	const contextLines = opts?.contextLines ?? 3;
 	const signal = opts?.signal;
-	const { doc } = await openDocument(filePath, signal);
+	const { doc, task } = await openDocument(filePath, signal);
+	try {
+		return await searchDocument(doc, query, opts, signal);
+	} finally {
+		await task.destroy().catch(() => {});
+	}
+}
+
+async function searchDocument(
+	doc: Awaited<ReturnType<typeof openDocument>>["doc"],
+	query: string,
+	opts: { contextLines?: number; literal?: boolean; pages?: string } | undefined,
+	signal: AbortSignal | undefined,
+): Promise<PdfSearchResult> {
+	const contextLines = opts?.contextLines ?? 3;
 	let pattern: RegExp;
 	if (opts?.literal) {
 		pattern = new RegExp(escapeRegex(query), "i");

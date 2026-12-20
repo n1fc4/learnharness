@@ -300,7 +300,7 @@ describe("pdf-reader triage of a long document (issue #144)", () => {
 	/** Run the reader once and return the context the model was last shown. */
 	async function triage(args: Record<string, unknown>): Promise<string> {
 		const engine = fauxEngine([
-			fauxAssistantMessage([fauxToolCall("pdf_info", args, { id: "i1" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage([fauxToolCall("pdf_info", args as Record<string, string>, { id: "i1" })], { stopReason: "toolUse" }),
 			fauxAssistantMessage([fauxText("Read the document (p. 1).")]),
 		]);
 		let lastContext = "";

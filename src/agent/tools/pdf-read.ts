@@ -10,7 +10,6 @@ import {
 	pdfInfo,
 	pdfProbe,
 	pdfSearch,
-	parsePageSpec,
 	PDF_OVERVIEW_MAX_PAGES,
 } from "../subagents/pdf-ops.ts";
 import { safeFetch } from "./safe-fetch.ts";
@@ -37,6 +36,8 @@ const USER_AGENT =
 const FETCH_TIMEOUT_MS = 60_000;
 /** PDFs run bigger than pages — arxiv papers routinely 5-20 MB. */
 const MAX_PDF_BYTES = 25 * 1024 * 1024;
+/** Ceiling on one pdf_extract result, so a whole-book spec cannot fill the researcher's context. */
+const EXTRACT_CAP = 24_000;
 
 /** The pdf-reader doctrine's size classes, by page count. */
 function sizeClass(pageCount: number): "short" | "medium" | "long" {
@@ -174,21 +175,17 @@ export function createPdfReadTools(dir: string): Record<string, AgentTool<any>> 
 			description:
 				"Triage a downloaded PDF: page count plus per-page signals (text_length, image_count, math_density). A long document gets a coverage map of page bands and its notable pages; pass pages for one region's per-page signals.",
 			parameters: pdfInfoInput,
-			execute: serverExecute("pdf_info", pdfInfoInput, async ({ path: filePath, pages }) => {
+			execute: serverExecute("pdf_info", pdfInfoInput, async ({ path: filePath, pages }, { signal }) => {
 				const scoped = scopedPath(dir, filePath);
 				if (!scoped) return `pdf_info failed: path must stay inside this job's download dir`;
 				try {
-					const info = await pdfInfo(scoped);
+					const info = await pdfInfo(scoped, { signal, pages });
 					const meta = {
 						page_count: info.page_count,
 						mean_text_length: info.mean_text_length,
 						size_class: sizeClass(info.page_count),
 					};
-					if (pages) {
-						const wanted = parsePageSpec(pages, info.page_count);
-						const byPage = new Map(info.pages.map((p) => [p.page, p]));
-						return { ...meta, pages: wanted.flatMap((n) => (byPage.has(n) ? [byPage.get(n)!] : [])) };
-					}
+					if (pages) return { ...meta, pages: info.pages };
 					// A long download must not list every page (issue #144): the
 					// overview keeps the triage signals the researcher acts on.
 					if (info.page_count <= PDF_OVERVIEW_MAX_PAGES) return { ...meta, pages: info.pages };
@@ -212,11 +209,14 @@ export function createPdfReadTools(dir: string): Record<string, AgentTool<any>> 
 				"Extract text from pages of a downloaded PDF (spec: 'all', '1-5', '1,3,7', '3'). " +
 				"Use pdf_info first; narrow the spec for big documents.",
 			parameters: pdfExtractInput,
-			execute: serverExecute("pdf_extract", pdfExtractInput, async ({ path: filePath, pages }) => {
+			execute: serverExecute("pdf_extract", pdfExtractInput, async ({ path: filePath, pages }, { signal }) => {
 				const scoped = scopedPath(dir, filePath);
 				if (!scoped) return `pdf_extract failed: path must stay inside this job's download dir`;
 				try {
-					return await pdfExtract(scoped, pages);
+					const text = await pdfExtract(scoped, pages, { signal, maxChars: EXTRACT_CAP });
+					return text.length > EXTRACT_CAP
+						? `${text.slice(0, EXTRACT_CAP)}\n\n[Output truncated at ${EXTRACT_CAP} chars — narrow the page spec and extract in smaller batches.]`
+						: text;
 				} catch (err) {
 					return `pdf_extract failed: ${err instanceof Error ? err.message : String(err)}`;
 				}
@@ -229,11 +229,11 @@ export function createPdfReadTools(dir: string): Record<string, AgentTool<any>> 
 			description:
 				"Find text in a downloaded PDF — returns the pages and contexts that hit. Pass pages to search one region; the scan stops at a hit cap and says so.",
 			parameters: pdfSearchInput,
-			execute: serverExecute("pdf_search", pdfSearchInput, async ({ path: filePath, query, pages }) => {
+			execute: serverExecute("pdf_search", pdfSearchInput, async ({ path: filePath, query, pages }, { signal }) => {
 				const scoped = scopedPath(dir, filePath);
 				if (!scoped) return `pdf_search failed: path must stay inside this job's download dir`;
 				try {
-					const { hits, truncated } = await pdfSearch(scoped, query, { literal: true, pages });
+					const { hits, truncated } = await pdfSearch(scoped, query, { literal: true, pages, signal });
 					return { hits, truncated };
 				} catch (err) {
 					return `pdf_search failed: ${err instanceof Error ? err.message : String(err)}`;
