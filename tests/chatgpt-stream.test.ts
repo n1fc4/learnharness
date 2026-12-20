@@ -206,7 +206,8 @@ test("opt-in ChatGPT diagnostics report one aggregate line per failed request an
 	const engine = piEngineForSpec({ provider: "chatgpt", id: model.id }, false);
 	const oversized = "A".repeat(CHATGPT_IMAGE_BYTE_BUDGET);
 	const history = normalizeContext({ messages: [
-		context().messages[0]!,
+		// the fixture's system prompt and its one image-bearing user turn
+		...context().messages,
 		imageUser("first page", "AAAA"),
 		imageUser("latest page", oversized),
 	] });
