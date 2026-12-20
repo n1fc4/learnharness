@@ -369,6 +369,28 @@ test("preferSmallerEncoding walks the quality ladder only when PNG and the confi
 	assert.equal(result.height, 96);
 });
 
+test("preferSmallerEncoding never flattens transparency into JPEG's opaque black", async () => {
+	// A gradient disc on a transparent field is far smaller as JPEG, but JPEG
+	// has no alpha: the field would turn black. Transparent input stays PNG.
+	const canvas = createCanvas(400, 400);
+	const context = canvas.getContext("2d");
+	const gradient = context.createLinearGradient(0, 0, 400, 400);
+	gradient.addColorStop(0, "#f00");
+	gradient.addColorStop(1, "#00f");
+	context.fillStyle = gradient;
+	context.beginPath();
+	context.arc(200, 200, 150, 0, 7);
+	context.fill();
+	const bytes = canvas.toBuffer("image/png");
+	const unchanged = await resizeImage(bytes, "image/png", { preferSmallerEncoding: true });
+	assert.ok(unchanged);
+	assert.equal(unchanged.mimeType, "image/png");
+	assert.equal(unchanged.data, bytes.toString("base64"));
+	const resized = await resizeImage(bytes, "image/png", { maxWidth: 200, maxHeight: 200, preferSmallerEncoding: true });
+	assert.ok(resized);
+	assert.equal(resized.mimeType, "image/png");
+});
+
 test("an explicit preferSmallerEncoding=false keeps the native PNG-first contract", async () => {
 	const bytes = png(96, 96, true);
 	const candidates = encodings(bytes, 95, 95);

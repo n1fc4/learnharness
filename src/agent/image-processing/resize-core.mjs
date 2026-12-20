@@ -16,6 +16,17 @@ const DEFAULT_OPTIONS = {
     jpegQuality: 80,
     preferSmallerEncoding: false,
 };
+/** JPEG has no alpha: photon drops it, so transparent pixels turn opaque black
+ *  and dark-on-transparent diagrams become unreadable. */
+function hasTransparency(image) {
+    const pixels = image.get_raw_pixels();
+    for (let i = 3; i < pixels.length; i += 4) {
+        if (pixels[i] !== 255) {
+            return true;
+        }
+    }
+    return false;
+}
 function encodeCandidate(buffer, mimeType) {
     const data = Buffer.from(buffer).toString("base64");
     return {
@@ -70,7 +81,7 @@ export async function resizeImageInProcess(inputBytes, mimeType, options) {
                 height: originalHeight,
                 wasResized: false,
             };
-            if (!opts.preferSmallerEncoding) {
+            if (!opts.preferSmallerEncoding || hasTransparency(image)) {
                 return unchanged;
             }
             // The same pixels as PNG and as one JPEG, at the same dimensions;
@@ -108,6 +119,7 @@ export async function resizeImageInProcess(inputBytes, mimeType, options) {
             }
         }
         const qualitySteps = Array.from(new Set([opts.jpegQuality, 85, 70, 55, 40]));
+        let transparent;
         let currentWidth = targetWidth;
         let currentHeight = targetHeight;
         while (true) {
@@ -117,7 +129,7 @@ export async function resizeImageInProcess(inputBytes, mimeType, options) {
             // and only walks the remaining qualities when both are over cap;
             // the smallest of those that fit is then taken.
             let chosen;
-            if (opts.preferSmallerEncoding) {
+            if (opts.preferSmallerEncoding && !(transparent ??= hasTransparency(image))) {
                 for (const candidate of candidates.slice(0, 2)) {
                     if (candidate.encodedSize < opts.maxBytes && (!chosen || candidate.encodedSize < chosen.encodedSize)) {
                         chosen = candidate;
