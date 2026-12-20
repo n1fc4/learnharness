@@ -40,6 +40,7 @@ globalThis.fetch = async () => { throw new Error("CLOSED: unexpected network req
 const { piEngineForSpec, piModels } = await import("../src/agent/models.ts");
 const { buildOpenAiCompatibleProvider } = await import("../src/server/custom-provider.ts");
 const { CUSTOM_PROVIDER } = await import("../src/core/auth-keys.ts");
+const { runSubagent } = await import("../src/agent/subagents/pi-run.ts");
 after(() => { process.env = originalEnv; globalThis.fetch = originalFetch; fs.rmSync(directory, { recursive: true, force: true }); });
 
 const context = normalizeContext({ systemPrompt: "Stable instructions", messages: [{ role: "user", content: "offline", timestamp: 1 }] });
@@ -97,4 +98,33 @@ test("a custom endpoint reasoning model is instructed as system, not developer",
 			`${CUSTOM_PROVIDER.id}/${model.id}`,
 		);
 	} finally { models.deleteProvider(CUSTOM_PROVIDER.id); }
+});
+
+test("the notes-import runner sends one leading system message and only renderable roles, across a tool round trip", async () => {
+	// The import's extractor/auditor run through runSubagent (not the chat
+	// stream), with a submit tool and a transcript that continues after a tool
+	// result. Pin the wire roles of that exact path, on a Qwen route when the
+	// catalog ships one (the template family #227 names).
+	const candidates = piModels().getModels("groq").filter((m) => m.reasoning && m.api === "openai-completions");
+	const model = candidates.find((m) => /qwen/i.test(m.id)) ?? candidates[0];
+	assert.ok(model, "the bundled catalog ships a reasoning Groq chat model");
+	const base = piEngineForSpec({ provider: model.provider, id: model.id });
+	const payloads: WirePayload[] = [];
+	const engine = {
+		...base,
+		streamFn: (m: typeof base.model, c: typeof context, o?: SimpleStreamOptions) =>
+			base.streamFn(m, c, { ...o, onPayload: (value: unknown) => { payloads.push(value as WirePayload); throw new Error(CLOSED); } }),
+	};
+	const call = { type: "toolCall" as const, id: "call_1", name: "submit", arguments: {} };
+	await runSubagent([], {
+		engine, systemPrompt: "Stable instructions",
+		messages: [
+			{ role: "user", content: "Καλημέρα — notes", timestamp: 1 },
+			{ role: "assistant", content: [call], api: model.api, provider: model.provider, model: model.id, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "toolUse", timestamp: 2 },
+			{ role: "toolResult", toolCallId: "call_1", toolName: "submit", content: [{ type: "text", text: "retry" }], isError: true, timestamp: 3 },
+		],
+	}).catch(() => undefined);
+	assert.ok(payloads[0], "the runner reached the wire");
+	const roles = payloads[0].messages.map((message) => message.role);
+	assert.deepEqual(roles, ["system", "user", "assistant", "tool"], `${model.provider}/${model.id}: wire roles`);
 });
