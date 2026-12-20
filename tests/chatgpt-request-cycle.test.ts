@@ -235,7 +235,7 @@ for (const outcome of ["recovered", "outage"] as const) test(`a failed model rea
  epoch++; revision++; background = true; cut = "none"; leases = []; fetches = 0; toolFirst = false;
  // A cold account whose first discovery returned nothing: the selected model is
  // absent until a read succeeds, which is the state the reports describe.
- catalogReadsFail = 0; catalogEmpty = true; await refreshChatGPTModels([model]);
+ catalogReadsFail = 0; catalogEmpty = true; await refreshChatGPTModels([model]); catalogEmpty = false;
  catalogReadsFail = outcome === "recovered" ? 1 : 2;
  const { chatStore } = await import("../src/store/chats.ts");
  const { handleChatInput } = await import("../src/server/chat-handler.ts");
