@@ -175,3 +175,31 @@ test("control-space recovery requires unit-like evidence and keeps genuine rows 
 		"`" + math`$2\\ \\text{m}$` + "`",
 	]) assert.equal(repairMathForDisplay(source), source);
 });
+
+test("display $$ framing: formula text on the $$ lines is moved onto its own lines (#388)", () => {
+	const framed = "Intro\n\n$$\na+b\n= c\n$$\n\nAfter";
+	for (const source of [
+		"Intro\n\n$$ a+b\n= c $$\n\nAfter", // A
+		"Intro\n\n$$ a+b\n= c\n$$\n\nAfter", // C
+		"Intro\n\n$$\na+b\n= c $$\n\nAfter", // D
+		framed,
+	]) assert.equal(repairMathForDisplay(source), framed);
+	assert.equal(repairMathForDisplay("Intro\r\n\r\n$$ a\r\nb $$\r\n"), "Intro\r\n\r\n$$\r\na\r\nb\r\n$$\r\n");
+});
+
+test("display $$ framing leaves prose, currency, inline math, code, escapes and streaming partials alone", () => {
+	for (const source of [
+		"Intro $$ a+b = c $$ end", // inline-embedded double dollars
+		"$$ a+b = c $$", // single line
+		"$$ a+b\n= c", // streaming: no close yet
+		"$$ a+b\n\n= c $$", // blank line between: not one block
+		"$$ costs\nabout $5 and $$", // another dollar inside
+		"$$ a\n$x$ b $$", // inline math inside
+		"$$ a\nb \\$$", // escaped dollar is not a close
+		"```\n$$ a\nb $$\n```", // fenced code
+		"    $$ a\n    b $$", // indented code
+		"- $$ a\n  b $$", // list item, not a top-level block
+		"$$$ a\nb $$$", // longer runs
+		"$$\na\n$$\n\ntext $$ not a block",
+	]) assert.equal(repairMathForDisplay(source), source);
+});

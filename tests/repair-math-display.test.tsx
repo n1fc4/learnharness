@@ -62,7 +62,6 @@ describe("repairMathForDisplay — the existing composition, unchanged", () => {
 		"`" + debris + "`",
 		"```tex\n" + debris + "\n```",
 		String.raw`$\\nabla`,
-		"$$A = \\\\begin{pmatrix}\n1 & 2\n\\\\end{pmatrix}$$", // unsupported midline display close.
 	];
 	for (const [index, value] of [...unchanged, doubled, quadrupled, debris, matrix,
 		String.raw`\(\\nabla\)`, "\\[\n\\\\nabla\n\\]"].entries()) {
@@ -70,6 +69,10 @@ describe("repairMathForDisplay — the existing composition, unchanged", () => {
 			assert.equal(repairMathForDisplay(value), healOverescapedCommands(restoreMathEscapes(value)));
 		});
 	}
+	it("frames a same-paragraph display block whose close shares a formula line (formerly a pinned limit, #388)", () => {
+		const source = "$$A = \\\\begin{pmatrix}\n1 & 2\n\\\\end{pmatrix}$$";
+		assert.equal(repairMathForDisplay(source), "$$\nA = \\begin{pmatrix}\n1 & 2\n\\end{pmatrix}\n$$");
+	});
 	it("preserves clean math, odd runs, row breaks, code, prose and existing recognition limits", () => {
 		for (const value of unchanged) assert.equal(repairMathForDisplay(value), value);
 		assert.equal(repairMathForDisplay(doubled), clean);

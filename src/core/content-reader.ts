@@ -17,7 +17,7 @@ const escaped = (text: string, i: number) => {
 };
 const runLength = (text: string, i: number, char: string) => { let n = 0; while (text[i + n] === char) n++; return n; };
 type MarkdownNode = { type: string; position?: { start: { offset?: number }; end: { offset?: number } }; children?: MarkdownNode[] };
-type LiteralRange = { start: number; end: number; escapedFence?: true };
+export type LiteralRange = { start: number; end: number; escapedFence?: true };
 
 /** Read virtual lines without decoding their contents. Only odd final slashes
  * denote layout; even runs before n remain literal source. */
@@ -89,7 +89,7 @@ function nativeLiteralRanges(text: string, offset = 0): LiteralRange[] {
 	return ranges;
 }
 
-function literalRanges(text: string): LiteralRange[] {
+export function literalRanges(text: string): LiteralRange[] {
 	const { fences, native } = escapedFenceRanges(text, nativeLiteralRanges(text));
 	// Native inline ranges/openers starting INSIDE a virtual code section
 	// cannot extend beyond its close and swallow following prose either.

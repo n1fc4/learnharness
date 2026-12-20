@@ -1,7 +1,7 @@
 /** Shared Markdown/TeX boundaries for legacy delimiter compatibility and
  * display-only tool-content recovery. Source arguments are never rewritten. */
 import {
-	canParseTex, knownTexCommand, mapMathContent, numericPercentEscape, outsideTexComments,
+	canParseTex, knownTexCommand, literalRanges, mapMathContent, numericPercentEscape, outsideTexComments,
 	readContentSpans, recoverDocumentLayout, texRanges,
 } from "./content-reader.ts";
 
@@ -149,8 +149,51 @@ export function healOverescapedCommands(text: string): string {
 	return text.includes("\\\\") ? mapMathContent(text, recoverCommandRuns) : text;
 }
 
+/** Put each `$$` of a recognizable display block on its own line. The math
+ * flow grammar reads text after an opening `$$` as a fence meta string (the
+ * first formula line is dropped) and only closes on a line that is `$$`
+ * alone. Conservative: the block must open at a line start, close within the
+ * same paragraph (no blank line), contain no other dollar and no code, so
+ * prose, currency, inline math and streamed partial content stay untouched. */
+export function frameFlowDollars(text: string): string {
+	if (!text.includes("$$")) return text;
+	const literals = literalRanges(text);
+	const lines: Array<{ start: number; end: number; raw: string }> = [];
+	for (let start = 0; start <= text.length;) {
+		const nl = text.indexOf("\n", start);
+		const end = nl < 0 ? text.length : nl;
+		lines.push({ start, end, raw: text.slice(start, end) });
+		if (nl < 0) break;
+		start = nl + 1;
+	}
+	const protectedLine = (l: { start: number; end: number }) => literals.some(r => r.start < l.end + 1 && r.end > l.start);
+	const blank = (raw: string) => /^[ \t]*\r?$/.test(raw);
+	const out: string[] = lines.map(l => l.raw);
+	for (let n = 0; n < lines.length; n++) {
+		const open = /^( {0,3})\$\$(?!\$)([^$]*?)(\r?)$/.exec(lines[n]!.raw);
+		if (!open || protectedLine(lines[n]!)) continue;
+		const rest = open[2]!;
+		for (let m = n + 1; m < lines.length; m++) {
+			const { raw, start } = lines[m]!;
+			if (blank(raw) || protectedLine(lines[m]!)) break;
+			const close = /^([^$]*?)\$\$(\r?)$/.exec(raw);
+			if (!close && raw.includes("$")) break;
+			if (!close) continue;
+			const at = start + close[1]!.length;
+			if (escaped(text, at)) break;
+			const textBefore = !blank(close[1]!);
+			if (!textBefore && blank(rest)) { n = m; break; } // already framed
+			const cr = open[3]!;
+			if (!blank(rest)) out[n] = open[1] + "$$" + cr + "\n" + rest.replace(/^[ \t]+/, "") + cr;
+			if (textBefore) out[m] = close[1]!.replace(/[ \t]+$/, "") + close[2] + "\n$$" + close[2];
+			n = m; break;
+		}
+	}
+	return out.join("\n");
+}
+
 /** Presentation-only, language-independent recovery. Shape parsing, saved
  * identities, grading and model history must use the unprojected source. */
 export function repairMathForDisplay(text: string): string {
-	return healOverescapedCommands(restoreMathEscapes(recoverDocumentLayout(text)));
+	return healOverescapedCommands(restoreMathEscapes(frameFlowDollars(recoverDocumentLayout(text))));
 }
