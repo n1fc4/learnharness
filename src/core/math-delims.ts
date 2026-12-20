@@ -155,6 +155,8 @@ export function healOverescapedCommands(text: string): string {
  * alone. Conservative: the block must open at a line start, close within the
  * same paragraph (no blank line), contain no other dollar and no code, so
  * prose, currency, inline math and streamed partial content stay untouched. */
+// NOTE(maintainer, #388): the reporter's separate `$$` block-splitting symptom
+// is not handled here; see components/ai-elements/message.tsx (MessageResponse).
 export function frameFlowDollars(text: string): string {
 	if (!text.includes("$$")) return text;
 	const literals = literalRanges(text);

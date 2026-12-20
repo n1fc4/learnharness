@@ -406,6 +406,13 @@ export const MessageResponse = memo(
     // Legacy backslash delimiters are converted in a single linear scan;
     // native dollar math passes through to Streamdown unchanged. Incomplete
     // legacy spans are left for a later render when their closer arrives.
+    // NOTE(maintainer, #388): second reported symptom, NOT addressed by this
+    // branch. The reporter says the streaming block splitter miscounts `$$` in
+    // unusual contexts (inside code, back-to-back formulas) and splits a
+    // display block. The splitter is Streamdown's own (streamdown 2.5.0,
+    // dist/chunk-*.js: a `$$` counter plus a marked Lexer block split), not
+    // code in this repo; the reporter gave no repro. Track it as a separate
+    // issue (or upstream to streamdown)? Currently: left untouched.
     const content =
       typeof children === "string"
         ? transformMathDelimiters(children)

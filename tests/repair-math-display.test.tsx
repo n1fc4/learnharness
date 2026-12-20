@@ -69,6 +69,11 @@ describe("repairMathForDisplay — the existing composition, unchanged", () => {
 			assert.equal(repairMathForDisplay(value), healOverescapedCommands(restoreMathEscapes(value)));
 		});
 	}
+	// NOTE(maintainer, #388): sign-off needed. This case was pinned as a
+	// deliberate recognition limit (#1452, "unsupported midline display close"
+	// -> output unchanged). This branch reverses it: frameFlowDollars now
+	// frames the block, and the expectation below changed accordingly. Is
+	// reversing the pinned limit acceptable, or should the limit stand?
 	it("frames a same-paragraph display block whose close shares a formula line (formerly a pinned limit, #388)", () => {
 		const source = "$$A = \\\\begin{pmatrix}\n1 & 2\n\\\\end{pmatrix}$$";
 		assert.equal(repairMathForDisplay(source), "$$\nA = \\begin{pmatrix}\n1 & 2\n\\end{pmatrix}\n$$");
