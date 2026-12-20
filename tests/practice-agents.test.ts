@@ -437,6 +437,12 @@ describe("practice prompt composition (own directory + the formatting appendix)"
 		assert.match(prompt, /their statements, with the chains among them, are the whole of the material/);
 	});
 
+	it("the posing check grounds every solution step in the material (issue #314)", () => {
+		const prompt = composeInstructions("practice").replace(/\s+/g, " ").trim();
+		assert.match(prompt, /list every term, formula and step the model solution uses and the statement or chain each comes from/);
+		assert.match(prompt, /pose a smaller problem that the material can carry/);
+	});
+
 	it("the segment registry knows practice (override paths resolve)", () => {
 		assert.ok(allSegmentPaths().includes("practice/00-base.md"));
 		assert.ok(allSegmentPaths().includes("practice/10-doctrine.md"));
