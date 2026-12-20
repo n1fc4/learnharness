@@ -110,7 +110,7 @@ function readTextSlice(text: string, offset: number | undefined, limit: number |
  * fragment (prompts/shared/). Relative paths resolve against the
  * learner's home (fs-shared.ts), the harness's anchor.
  */
-export type ReadModel = Pick<Model<Api>, "input" | "inputLimits">;
+export type ReadModel = Pick<Model<Api>, "input" | "inputLimits" | "provider">;
 
 /** One implementation for every learner-file reader. Bind the active model
  * per agent, rather than sharing mutable model state between conversations.
@@ -127,7 +127,13 @@ export function createReadTool(model?: ReadModel): AgentTool<typeof readInput> {
 			const mime = await detectSupportedImageMimeTypeFromFile(absolute);
 			const buffer = await fs.readFile(absolute, { signal });
 			if (mime) {
-				const processed = await processImage(buffer, mime, { resizeOptions: model?.inputLimits?.images?.resize });
+				const resize = model?.inputLimits?.images?.resize;
+				// The ChatGPT subscription replays every earlier image on each
+				// request, so it takes the smaller of PNG and JPEG; every other
+				// provider keeps the native PNG-first contract.
+				const processed = await processImage(buffer, mime, {
+					resizeOptions: model?.provider === "chatgpt" ? { ...resize, preferSmallerEncoding: true } : resize,
+				});
 				signal?.throwIfAborted();
 				const note = processed.ok
 					? [`Read image file [${processed.mimeType}]`, ...processed.hints]

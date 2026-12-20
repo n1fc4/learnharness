@@ -5,6 +5,12 @@ export interface ModelImageResizeOptions {
 	maxHeight?: number;
 	maxBytes?: number;
 	jpegQuality?: number;
+	/** Send the smaller of PNG and JPEG instead of the first fitting encoding.
+	 *  Opt-in per provider: a stateless transport that replays every image on
+	 *  each request pays for the bytes repeatedly. Dimensions never change
+	 *  because of this preference, and an image that already fits is never
+	 *  inflated. */
+	preferSmallerEncoding?: boolean;
 }
 
 export interface ResizedImage {

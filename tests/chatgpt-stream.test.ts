@@ -8,7 +8,7 @@ import path from "node:path";
 import { backgroundCaptureDir, backgroundCaptureStream, createBackgroundCapture } from "../src/agent/background-capture.ts";
 import { piModels, piEngineForSpec } from "../src/agent/models.ts";
 import { chatGPTAbortController, chatGPTModels, refreshChatGPTModels } from "../src/agent/chatgpt-bridge.ts";
-import { CHATGPT_IMAGE_BYTE_BUDGET, chatGPTHistory, chatGPTPayload, chatGPTStreamError, trimChatGPTImagesToBudget } from "../src/agent/chatgpt-stream.ts";
+import { CHATGPT_IMAGE_BYTE_BUDGET, chatGPTHistory, chatGPTImageBudget, chatGPTPayload, chatGPTStreamError, trimChatGPTImagesToBudget } from "../src/agent/chatgpt-stream.ts";
 import { refreshConnectionCatalog } from "../src/server/model-catalog.ts";
 
 const originalSend = Object.getOwnPropertyDescriptor(process, "send");
@@ -177,6 +177,56 @@ test("no terminal completed is never success; late quota/incomplete streams are 
 		assert.equal(result.stopReason, "error"); assert.equal(result.provider, "chatgpt");
 		assert(!result.errorMessage?.includes("secret scratch provider diagnostic"));
 		if (JSON.stringify(events).includes("usage_limit")) assert(result.errorMessage?.includes("https://chatgpt.com/settings/usage"));
+	}
+});
+
+test("image budget counts describe the trim it performs", () => {
+	const messages: Message[] = [imageUser("old text", "AAAA"), imageUser("new text", "BBBBBBBB")];
+	assert.deepEqual(chatGPTImageBudget(messages, 8), {
+		images: 2, imageBytes: 12, keptImages: 1, keptImageBytes: 8, omittedImages: 1, omittedImageBytes: 4, budgetBytes: 8,
+	});
+	assert.deepEqual(chatGPTImageBudget([imageUser("fits", "AAAA")]), {
+		images: 1, imageBytes: 4, keptImages: 1, keptImageBytes: 4, omittedImages: 0, omittedImageBytes: 0, budgetBytes: CHATGPT_IMAGE_BYTE_BUDGET,
+	});
+	// The counts are the same walk that rewrites the outgoing request.
+	assert.deepEqual(trimChatGPTImagesToBudget(messages, 8).map((msg) => msg.content), [
+		[{ type: "text", text: "old text" }, { type: "text", text: omittedImage }],
+		[{ type: "text", text: "new text" }, image("BBBBBBBB")],
+	]);
+});
+
+test("opt-in ChatGPT diagnostics report one aggregate line per failed request and never provider text", async (t) => {
+	const previous = process.env.LH_CHATGPT_DIAGNOSTICS;
+	process.env.LH_CHATGPT_DIAGNOSTICS = "1";
+	const lines: string[] = [];
+	t.mock.method(console, "error", (line: string) => { lines.push(line); });
+	t.after(() => { if (previous === undefined) delete process.env.LH_CHATGPT_DIAGNOSTICS; else process.env.LH_CHATGPT_DIAGNOSTICS = previous; });
+	const privateText = "private scratch lesson echoed in error";
+	const token = "scratch-oauth-only";
+	const engine = piEngineForSpec({ provider: "chatgpt", id: model.id }, false);
+	const oversized = "A".repeat(CHATGPT_IMAGE_BYTE_BUDGET);
+	const history = normalizeContext({ messages: [
+		context().messages[0]!,
+		imageUser("first page", "AAAA"),
+		imageUser("latest page", oversized),
+	] });
+	const result = await engine.streamFn(engine.model, history, {
+		fetch: async () => new Response(JSON.stringify({ error: { code: "request_too_large", message: `Request Entity Too Large: ${privateText}`, token, payload: "c2NyYXRjaA==" } }), {
+			status: 413, headers: { "content-type": "application/json" },
+		}),
+	}).result();
+	assert.equal(result.stopReason, "error");
+	assert.equal(lines.length, 1);
+	const header = "[chatgpt-diag] chatgpt.request.failed ";
+	assert.ok(lines[0]!.startsWith(header), lines[0]);
+	assert.deepEqual(JSON.parse(lines[0]!.slice(header.length)), {
+		reason: "size_limit", background: false,
+		inputImages: 3, inputImageBytes: CHATGPT_IMAGE_BYTE_BUDGET + 16,
+		keptImages: 1, omittedImages: 2, omittedImageBytes: 16,
+		imageBudgetBytes: CHATGPT_IMAGE_BYTE_BUDGET,
+	});
+	for (const forbidden of [privateText, token, "c2NyYXRjaA==", "AAAA", "dummy@example.invalid", model.id]) {
+		assert.ok(!lines[0]!.includes(forbidden), `diagnostic must not include ${forbidden}`);
 	}
 });
 

@@ -14,6 +14,7 @@ const DEFAULT_OPTIONS = {
     maxHeight: 2000,
     maxBytes: DEFAULT_MAX_BYTES,
     jpegQuality: 80,
+    preferSmallerEncoding: false,
 };
 function encodeCandidate(buffer, mimeType) {
     const data = Buffer.from(buffer).toString("base64");
@@ -35,6 +36,12 @@ function encodeCandidate(buffer, mimeType) {
  * 2. Try PNG first, then JPEG qualities in insertion order (first under cap wins)
  * 3. If still too large, try the remaining JPEG qualities
  * 4. If still too large, progressively reduce dimensions until 1x1
+ *
+ * `preferSmallerEncoding` keeps the same candidates and dimensions but keeps
+ * the smaller of PNG and one JPEG at the configured quality instead of the
+ * first fit. Only when those two are over the cap does it fall down the
+ * remaining quality steps, keeping the smallest that fits. Callers opt in per
+ * provider; the default stays Pi's PNG-first contract.
  */
 export async function resizeImageInProcess(inputBytes, mimeType, options) {
     const opts = { ...DEFAULT_OPTIONS, ...options };
@@ -54,7 +61,7 @@ export async function resizeImageInProcess(inputBytes, mimeType, options) {
         const format = mimeType.split("/")[1] ?? "png";
         // Check if already within all limits (dimensions AND encoded size)
         if (originalWidth <= opts.maxWidth && originalHeight <= opts.maxHeight && inputBase64Size < opts.maxBytes) {
-            return {
+            const unchanged = {
                 data: Buffer.from(inputBytes).toString("base64"),
                 mimeType: mimeType || `image/${format}`,
                 originalWidth,
@@ -63,6 +70,18 @@ export async function resizeImageInProcess(inputBytes, mimeType, options) {
                 height: originalHeight,
                 wasResized: false,
             };
+            if (!opts.preferSmallerEncoding) {
+                return unchanged;
+            }
+            // The same pixels as PNG and as one JPEG, at the same dimensions;
+            // keep whichever is smaller, but never more than the input already
+            // carried, so the preference can never inflate a request.
+            const smaller = tryEncodings(originalWidth, originalHeight, [opts.jpegQuality])
+                .reduce((best, candidate) => candidate.encodedSize < best.encodedSize ? candidate : best);
+            if (smaller.encodedSize >= inputBase64Size) {
+                return unchanged;
+            }
+            return { ...unchanged, data: smaller.data, mimeType: smaller.mimeType };
         }
         // Calculate initial dimensions respecting max limits
         let targetWidth = originalWidth;
@@ -93,18 +112,38 @@ export async function resizeImageInProcess(inputBytes, mimeType, options) {
         let currentHeight = targetHeight;
         while (true) {
             const candidates = tryEncodings(currentWidth, currentHeight, qualitySteps);
-            for (const candidate of candidates) {
-                if (candidate.encodedSize < opts.maxBytes) {
-                    return {
-                        data: candidate.data,
-                        mimeType: candidate.mimeType,
-                        originalWidth,
-                        originalHeight,
-                        width: currentWidth,
-                        height: currentHeight,
-                        wasResized: true,
-                    };
+            // First fit keeps Pi's native PNG-first contract. The opt-in
+            // preference compares PNG with one JPEG at the configured quality,
+            // and only walks the remaining qualities when both are over cap;
+            // the smallest of those that fit is then taken.
+            let chosen;
+            if (opts.preferSmallerEncoding) {
+                for (const candidate of candidates.slice(0, 2)) {
+                    if (candidate.encodedSize < opts.maxBytes && (!chosen || candidate.encodedSize < chosen.encodedSize)) {
+                        chosen = candidate;
+                    }
                 }
+                if (!chosen) {
+                    for (const candidate of candidates.slice(2)) {
+                        if (candidate.encodedSize < opts.maxBytes && (!chosen || candidate.encodedSize < chosen.encodedSize)) {
+                            chosen = candidate;
+                        }
+                    }
+                }
+            }
+            else {
+                chosen = candidates.find((candidate) => candidate.encodedSize < opts.maxBytes);
+            }
+            if (chosen) {
+                return {
+                    data: chosen.data,
+                    mimeType: chosen.mimeType,
+                    originalWidth,
+                    originalHeight,
+                    width: currentWidth,
+                    height: currentHeight,
+                    wasResized: true,
+                };
             }
             if (currentWidth === 1 && currentHeight === 1) {
                 break;

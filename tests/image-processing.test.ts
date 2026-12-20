@@ -326,6 +326,67 @@ test("MIME sniffing matches native supported signatures and rejects APNG/JPEG-LS
 	} finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test("preferSmallerEncoding keeps the smaller of PNG and JPEG at unchanged dimensions", async () => {
+	const bytes = png(96, 96, true);
+	const candidates = encodings(bytes, 96, 96, [80]);
+	assert.ok(candidates[1]!.data.length < candidates[0]!.data.length, "the noisy fixture is smaller as JPEG");
+	const smaller = await resizeImage(bytes, "image/png", { preferSmallerEncoding: true });
+	assert.ok(smaller);
+	assert.equal(smaller.mimeType, "image/jpeg");
+	assert.equal(smaller.data, candidates[1]!.data);
+	assert.deepEqual([smaller.width, smaller.height, smaller.wasResized], [96, 96, false]);
+	// A flat fixture stays PNG, and the preference never sends more bytes than
+	// the input already carried.
+	const flat = png(64, 64);
+	const kept = await resizeImage(flat, "image/png", { preferSmallerEncoding: true });
+	assert.ok(kept);
+	assert.equal(kept.mimeType, "image/png");
+	assert.ok(kept.data.length <= flat.toString("base64").length);
+	assert.equal(kept.wasResized, false);
+});
+
+test("preferSmallerEncoding keeps the smaller of PNG and the configured-quality JPEG when resized", async () => {
+	const bytes = png(96, 96, true);
+	const candidates = encodings(bytes, 48, 48, [80]);
+	assert.ok(candidates[1]!.data.length < candidates[0]!.data.length);
+	const result = await resizeImage(bytes, "image/png", { maxWidth: 48, maxHeight: 48, preferSmallerEncoding: true });
+	assert.ok(result);
+	assert.equal(result.mimeType, "image/jpeg");
+	assert.equal(result.data, candidates[1]!.data);
+	assert.deepEqual([result.width, result.height, result.wasResized], [48, 48, true]);
+});
+
+test("preferSmallerEncoding walks the quality ladder only when PNG and the configured JPEG are over cap", async () => {
+	const bytes = png(96, 96, true);
+	const candidates = encodings(bytes, 96, 96);
+	// One byte over quality 70's size: PNG, quality 85 and quality 80 are all
+	// over cap, while 70, 55 and 40 fit, and the smallest of those wins.
+	const result = await resizeImage(bytes, "image/png", { maxBytes: candidates[3]!.data.length + 1, preferSmallerEncoding: true });
+	assert.ok(result);
+	assert.equal(result.mimeType, "image/jpeg");
+	assert.equal(result.data, candidates[5]!.data);
+	assert.equal(result.width, 96);
+	assert.equal(result.height, 96);
+});
+
+test("an explicit preferSmallerEncoding=false keeps the native PNG-first contract", async () => {
+	const bytes = png(96, 96, true);
+	const candidates = encodings(bytes, 95, 95);
+	const options = { maxWidth: 95, maxBytes: candidates[0]!.data.length + 1 };
+	assert.deepEqual(
+		await resizeImage(bytes, "image/png", { ...options, preferSmallerEncoding: false }),
+		await resizeImage(bytes, "image/png", options),
+	);
+});
+
+test("an encoding-only preference reports the new format without a dimension hint", async () => {
+	const bytes = png(96, 96, true);
+	const result = await processImage(bytes, "image/png", { resizeOptions: { preferSmallerEncoding: true } });
+	assert.ok(result.ok);
+	assert.equal(result.mimeType, "image/jpeg");
+	assert.deepEqual(result.hints, []);
+});
+
 test("unbundled Node worker responds with tagged output and matches the in-process fallback", async () => {
 	const bytes = png(96, 96, true);
 	const options = { maxWidth: 64, maxHeight: 64, maxBytes: 4000 };

@@ -51,11 +51,24 @@ const PDF = path.join(import.meta.dirname, "fixtures", "sample-3page.pdf");
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="4800" height="120" viewBox="0 0 4800 120"><rect width="4800" height="120" fill="white"/></svg>';
 const CUSTOM_RESIZE = { maxWidth: 320, maxHeight: 200 };
 
-function png(width: number, height: number): Buffer {
+function png(width: number, height: number, noise = false): Buffer {
 	const canvas = createCanvas(width, height);
 	const context = canvas.getContext("2d");
-	context.fillStyle = "#336699";
-	context.fillRect(0, 0, width, height);
+	if (noise) {
+		const pixels = context.createImageData(width, height);
+		let state = 0x12345678;
+		for (let i = 0; i < pixels.data.length; i += 4) {
+			for (let channel = 0; channel < 3; channel++) {
+				state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+				pixels.data[i + channel] = state >>> 24;
+			}
+			pixels.data[i + 3] = 255;
+		}
+		context.putImageData(pixels, 0, 0);
+	} else {
+		context.fillStyle = "#336699";
+		context.fillRect(0, 0, width, height);
+	}
 	return canvas.toBuffer("image/png");
 }
 
@@ -78,13 +91,14 @@ function text(context: TranscriptContext): string {
 		: message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n")).join("\n");
 }
 
-function scripted(steps: FauxResponseStep[], resize?: ModelImageResizeOptions, vision = true) {
+function scripted(steps: FauxResponseStep[], resize?: ModelImageResizeOptions, vision = true, provider?: string) {
 	const faux = createFauxCore({ tokenSize: { min: 64, max: 64 } });
 	faux.setResponses(steps);
 	const base = faux.getModel();
 	const model: PiEngine["model"] = {
 		...base,
 		input: vision ? ["text", "image"] : ["text"],
+		...(provider ? { provider } : {}),
 		...(resize ? { inputLimits: { ...base.inputLimits, images: { ...base.inputLimits?.images, resize } } } : {}),
 	};
 	const requests: TranscriptContext[] = [];
@@ -349,3 +363,40 @@ for (const forced of [false, true]) {
 		if (!forced) assert.match(text(requests[1]!), /RENDER ERROR.*Image omitted:/);
 	});
 }
+
+test("the ChatGPT read path sends the smaller encoding where other providers keep PNG", async () => {
+	const bytes = png(96, 96, true);
+	const file = path.join(scratch, "photo-like-page.png");
+	fs.writeFileSync(file, bytes);
+	const chatgpt = scripted(readSteps(file), undefined, true, "chatgpt");
+	await createTeacherAgent(undefined, { engine: chatgpt.engine, tools: { read: readTool } }).prompt("Inspect the page image.");
+	assert.equal(chatgpt.requests.length, 2);
+	const chosen = images(chatgpt.requests[1]!);
+	assert.equal(chosen.length, 1);
+	assert.equal(chosen[0]!.mimeType, "image/jpeg");
+	assert.ok(chosen[0]!.data.length < bytes.toString("base64").length, "the smaller encoding is actually smaller");
+	assert.deepEqual(dimensions(chosen[0]!), { width: 96, height: 96 });
+	assert.equal(text(chatgpt.requests[1]!).includes("Read image file [image/jpeg]"), true);
+	const plain = scripted(readSteps(file));
+	await createTeacherAgent(undefined, { engine: plain.engine, tools: { read: readTool } }).prompt("Inspect the page image.");
+	const untouched = images(plain.requests[1]!);
+	assert.equal(untouched[0]!.mimeType, "image/png");
+	assert.equal(untouched[0]!.data, bytes.toString("base64"), "a non-ChatGPT provider keeps the native bytes");
+});
+
+test("the ChatGPT PDF reader sends the smaller encoding for rendered pages", async () => {
+	const bytes = png(800, 800, true);
+	const steps = (): FauxResponseStep[] => [
+		fauxAssistantMessage([fauxToolCall("pdf_render", { pages: "1", dpi: 150 }, { id: "render-1" })], { stopReason: "toolUse" }),
+		fauxAssistantMessage([fauxText("The scanned page is visible (p. 1). Pages consulted: 1")]),
+	];
+	const chatgpt = scripted(steps(), undefined, true, "chatgpt");
+	await runPdfReaderAgent({ path: PDF, question: "Read the scanned page." }, { engine: chatgpt.engine, headless: fakeHeadless(bytes).headless });
+	const rendered = images(chatgpt.requests[1]!);
+	assert.equal(rendered.length, 1);
+	assert.equal(rendered[0]!.mimeType, "image/jpeg");
+	assert.deepEqual(dimensions(rendered[0]!), { width: 800, height: 800 });
+	const plain = scripted(steps());
+	await runPdfReaderAgent({ path: PDF, question: "Read the scanned page." }, { engine: plain.engine, headless: fakeHeadless(bytes).headless });
+	assert.equal(images(plain.requests[1]!)[0]!.mimeType, "image/png");
+});

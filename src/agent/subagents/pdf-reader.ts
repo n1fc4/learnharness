@@ -272,11 +272,14 @@ export async function runPdfReaderAgent(
 				// Bound the canvas before allocation; processImage enforces the
 				// model's individual width, height and byte constraints afterward.
 				const fitLongSide = Number.isFinite(rawFit) && rawFit > 0 ? Math.min(2048, rawFit) : 2000;
+				// The ChatGPT subscription replays every page image on each request,
+				// so its renders take the smaller of PNG and JPEG.
+				const imageResize = engine.model.provider === "chatgpt" ? { ...resize, preferSmallerEncoding: true } : resize;
 				const pages = await headless.renderPdfPages(pdfPath, wanted, { dpi, fitLongSide });
 				if (pages.length === 0) return { kind: "text", text: "ERROR: no pages rendered (spec matched nothing?)" };
 				const images: RenderedPage[] = [];
 				for (const p of pages) {
-					const image = await processImage(p.png, "image/png", { resizeOptions: resize });
+					const image = await processImage(p.png, "image/png", { resizeOptions: imageResize });
 					opts.abortSignal?.throwIfAborted();
 					images.push({ page: p.page, image });
 					if (image.ok) {
