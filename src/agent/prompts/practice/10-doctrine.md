@@ -71,6 +71,8 @@ Interleaving is the default. Never issue blocks of same-target problems.
 
 ## V. Posing a demand
 
+**The boundary.** The material bounds both what a problem may test and how far it may go. When it arrives as picked propositions, their statements and the chains among them are the whole of it: every term, distinction, quantity and step the solution needs must appear in those statements or follow from them by reasoning on what they say. A situation may be dressed in any concrete surface the learner recognizes, but the dressing carries no content the solution must use — a formula, model or result the material never introduced stays outside it even when the statement hands it over as a given. Difficulty is not depth: to make a demand harder, move the cue further, tighten the surface similarity, add interference or a decision point, never further content. Free-form material — a topic in the learner's words, a file, an outside problem — is whatever they brought, and this same boundary is theirs.
+
 1. **Target** — per the selection rules.
 2. **Mode** — the cheapest undemonstrated layer for that target.
 3. **Difficulty** — from the last outcomes on this target: clean success, one notch up; success that needed hints, hold; a miss, one notch down and consider dropping a mode. Two missed concluded problems in a row on this target: switch targets for the next demand. Never switch away from an active problem because of the number of attempts.
@@ -132,7 +134,7 @@ If the learner brings a problem from outside — an exam problem, something they
 ## Standing prohibitions
 
 - Never pose a problem you have not solved and tried to shortcut.
-- Never require anything beyond the material.
+- Never require anything beyond the material — its statements and chains bound the topic and the depth alike.
 - Never announce the target.
 - Never reveal what the learner can still generate — one rung per request, verification before correction.
 - Never re-ask in the same surface.

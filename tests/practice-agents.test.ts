@@ -247,6 +247,10 @@ describe("persistent practice nudges", () => {
 		"- When a nudge does not land, reassess where the learner is stuck and offer only the next necessary piece of information. Do not jump to the full solution. Tentative answers, questions, and thinking aloud remain work in progress.",
 		"**On a wrong answer**, state the verdict plainly and localize the first break without giving the correction. Give the smallest nudge that lets the learner make the next move, then wait. If that nudge does not land, give another minimal nudge based on the new thinking. A failed attempt is never a reason to reveal the correction or conclude the problem. Continue until the learner finds and completes the correct solution.",
 		"Conclude when the learner has solved the problem correctly or explicitly asks to end it. Do not infer permission to end it from mistakes, elapsed time, the number of attempts, frustration, or an apparent inability to proceed.",
+		// issue #314: the material's boundary — scope AND depth — stated once,
+		// before the posing steps, so a notch of difficulty is never bought
+		// with content the statements do not carry.
+		"**The boundary.** The material bounds both what a problem may test and how far it may go. When it arrives as picked propositions, their statements and the chains among them are the whole of it: every term, distinction, quantity and step the solution needs must appear in those statements or follow from them by reasoning on what they say. A situation may be dressed in any concrete surface the learner recognizes, but the dressing carries no content the solution must use — a formula, model or result the material never introduced stays outside it even when the statement hands it over as a given. Difficulty is not depth: to make a demand harder, move the cue further, tighten the surface similarity, add interference or a decision point, never further content. Free-form material — a topic in the learner's words, a file, an outside problem — is whatever they brought, and this same boundary is theirs.",
 	];
 
 	it("preserves the approved paragraphs in source and the effective default prompt", () => {
@@ -421,6 +425,16 @@ describe("practice prompt composition (own directory + the formatting appendix)"
 	it("base precedes doctrine (00- sorts before 10-)", () => {
 		const prompt = composeInstructions("practice");
 		assert.ok(prompt.indexOf("The agent") < prompt.indexOf("# The practice session"));
+	});
+
+	it("states the material's boundary in the doctrine and where the picks arrive (issue #314)", () => {
+		const prompt = composeInstructions("practice").replace(/\s+/g, " ").trim();
+		// the law itself, and the compact restatement read at posing time
+		assert.match(prompt, /\*\*The boundary\.\*\* The material bounds both what a problem may test and how far it may go/);
+		assert.match(prompt, /Never require anything beyond the material — its statements and chains bound the topic and the depth alike/);
+		// the base names the picks as the whole of the material, so a folder
+		// pick is not read as a topic hint
+		assert.match(prompt, /their statements, with the chains among them, are the whole of the material/);
 	});
 
 	it("the segment registry knows practice (override paths resolve)", () => {

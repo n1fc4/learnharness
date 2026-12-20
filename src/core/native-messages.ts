@@ -348,7 +348,7 @@ export function newGraphContextMessage(picks: readonly GraphContextPick[], chain
 		// it honestly as injected session context, not learner speech.
 		"[Session context] — picked from the learner's knowledge map when starting this session:",
 		"",
-		"Propositions (id — name: statement; the problem tool's target field uses these ids):",
+		"Propositions (id — name: statement; these statements and the chains below are the whole of the session's material — the problem tool's target field uses these ids):",
 		...picks.map((p) => `- [${p.id}] ${p.name}: ${p.statement}`),
 	];
 	if (chains.length > 0) {

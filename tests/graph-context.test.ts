@@ -136,6 +136,9 @@ describe("POST /api/chats — graphContext becomes message[0]", () => {
 		assert.equal(m.role, "custom");
 		assert.equal(m.customType, "graph-context");
 		assert.ok(m.content.includes("- [n_a] Modus ponens: If P implies Q and P holds, Q holds."));
+		// ISSUE #314: the statements are the session's whole material — the
+		// boundary rides where the statements arrive, not only in the prompt.
+		assert.ok(m.content.includes("these statements and the chains below are the whole of the session's material"));
 		// the chain AMONG the picks rides the marker (formatChainLine shape — names)
 		assert.ok(m.content.includes("- Modus ponens → Soundness"));
 	});
