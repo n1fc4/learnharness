@@ -348,6 +348,10 @@ export function newGraphContextMessage(picks: readonly GraphContextPick[], chain
 		// it honestly as injected session context, not learner speech.
 		"[Session context] — picked from the learner's knowledge map when starting this session:",
 		"",
+		// NOTE(maintainer, #314): prompt wording needs owner approval. The clause
+		// "these statements and the chains below are the whole of the session's
+		// material" is new on this branch (model-facing string). It cannot be
+		// verified without a live model; the reporter gave no repro. OK as worded?
 		"Propositions (id — name: statement; these statements and the chains below are the whole of the session's material — the problem tool's target field uses these ids):",
 		...picks.map((p) => `- [${p.id}] ${p.name}: ${p.statement}`),
 	];

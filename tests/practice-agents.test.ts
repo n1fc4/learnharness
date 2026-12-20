@@ -427,6 +427,15 @@ describe("practice prompt composition (own directory + the formatting appendix)"
 		assert.ok(prompt.indexOf("The agent") < prompt.indexOf("# The practice session"));
 	});
 
+	// NOTE(maintainer, #314): owner sign-off needed on prompt wording. This
+	// branch added the "**The boundary.**" paragraph to practice/10-doctrine.md
+	// §V, edited 00-base.md and the standing prohibition, added the §V.6 Check
+	// step ("list every term, formula and step ..."), and changed the
+	// graph-context marker string in src/core/native-messages.ts. The tests
+	// below only pin that the text is present, not that it changes model
+	// behaviour; that cannot be verified without a live model, and the reporter
+	// never gave a repro example. Please review/approve the wording. (Note kept
+	// here, not in the .md segments, so nothing extra reaches the model.)
 	it("states the material's boundary in the doctrine and where the picks arrive (issue #314)", () => {
 		const prompt = composeInstructions("practice").replace(/\s+/g, " ").trim();
 		// the law itself, and the compact restatement read at posing time
